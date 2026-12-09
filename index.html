@@ -2279,6 +2279,9 @@ async function loadNews(cat, retried) {
   } catch (e) {
     const anyData = Object.values(S.news).some(l => l.length);
     setFeed('chipNews', anyData ? 'stale' : 'off', anyData ? 'PARTIAL' : 'FAULT');
+    if (cat === S.activeTab && !(S.news[cat] || []).length) {
+      $('newsBody').innerHTML = '<div class="empty-note">NEWS WIRE RATE LIMITED — RETRYING</div>';
+    }
     log(`GDELT DOC FAULT (${cat}): ` + e.message, 'err');
   }
 }
