@@ -2457,7 +2457,10 @@ function renderMilAir() {
 }
 
 /* ============================== ISS tracker ============================== */
+let issBusy = false;
 async function loadIss() {
+  if (issBusy) return;
+  issBusy = true;
   try {
     const j = await fetchJSON('https://api.wheretheiss.at/v1/satellites/25544', 12000);
     S.iss = { lat: j.latitude, lng: j.longitude, alt: j.altitude, vel: j.velocity };
@@ -2469,6 +2472,8 @@ async function loadIss() {
     }
   } catch (e) {
     if (!loadIss.warned) { log('ISS TRACK FAULT: ' + e.message, 'warn'); loadIss.warned = true; }
+  } finally {
+    issBusy = false;
   }
 }
 
@@ -3760,8 +3765,15 @@ async function loadVotes() {
       </div>`;
     }).join('');
     setFeed('chipVotes', 'ok', 'LIVE');
+    loadVotes.retried = false;
     log(`FLOOR VOTES SYNC: ${S.votes.length} Senate roll calls`, 'ok');
   } catch (e) {
+    if (!loadVotes.retried) {
+      loadVotes.retried = true;
+      log('FLOOR VOTES FAULT: ' + e.message + ' — retrying once', 'warn');
+      await new Promise(r => setTimeout(r, 8000));
+      return loadVotes();
+    }
     setFeed('chipVotes', S.votes.length ? 'stale' : 'off', S.votes.length ? 'STALE' : 'OFFLINE');
     log('FLOOR VOTES FAULT: ' + e.message, 'err');
   }
