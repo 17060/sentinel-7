@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="author" content="asa">
 <title>SENTINEL-7 // Global Geo-Financial Situation Board</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2302040a'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2300e5ff'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <script src="https://unpkg.com/globe.gl@2/dist/globe.gl.min.js"></script>
@@ -19,6 +20,7 @@
     --text-muted: #7496c4;
     --alert: #ff2a55;
     --warn: #ffb000;
+    --amber: #ffb000;
     --ok: #00ff88;
     --quake: #ff6a00;
     --border: 1px solid var(--cyan-dim);
@@ -132,6 +134,7 @@
   .chip.stale { color: var(--warn); border-color: var(--warn); }
   .chip.off { color: var(--alert); border-color: var(--alert); }
   .chip.init { color: var(--text-muted); border-color: var(--text-muted); }
+  .chip.warn { color: var(--warn); border-color: var(--warn); }
 
   .panel-body { min-height: 40px; }
   .empty-note { color: var(--text-muted); padding: 12px 4px; letter-spacing: 1px; }
@@ -290,6 +293,9 @@
   @media (max-width: 900px) {
     .shell { grid-template-columns: 1fr; }
     .globe-wrap { height: 420px; }
+    .clocks, .feed-dots { flex-wrap: wrap; }
+    .topbar { align-items: flex-start; }
+    .globe-toggles, .globe-overlay { max-width: 46%; }
   }
 </style>
 </head>
@@ -1375,23 +1381,51 @@ function cgFetch(url, timeout) {
   _cg.queue = p.catch(() => {});
   return p;
 }
-async function fetchProxied(target, timeout = 14000) {
-  const attempts = [
-    () => fetchJSON(target, 6000),
-    () => fetchJSON(`https://proxy.corsfix.com/?${target}`, timeout),
-    async () => {
-      const outer = await fetchJSON(`https://api.allorigins.win/get?url=${encodeURIComponent(target)}`, timeout);
-      return JSON.parse(outer.contents);
-    },
-    () => fetchJSON(`https://api.allorigins.win/raw?url=${encodeURIComponent(target)}`, timeout),
-    () => fetchJSON(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(target)}`, timeout),
-    () => fetchJSON(`https://corsproxy.io/?url=${encodeURIComponent(target)}`, timeout),
+/* GDELT asks for one request every 5 seconds and does not send CORS headers. */
+const _gd = { last: 0, queue: Promise.resolve() };
+function gdeltJSON(url, timeout = 22000) {
+  const run = async () => {
+    const wait = Math.max(0, 8000 - (Date.now() - _gd.last));
+    if (wait) await new Promise(r => setTimeout(r, wait));
+    _gd.last = Date.now();
+    try {
+      return await fetchProxied(url, timeout);
+    } catch (e) {
+      if (/429/.test(String(e && e.message))) {
+        await new Promise(r => setTimeout(r, 6500));
+        _gd.last = Date.now();
+        return fetchProxied(url, timeout);
+      }
+      throw e;
+    }
+  };
+  const p = _gd.queue.then(run, run);
+  _gd.queue = p.catch(() => {});
+  return p;
+}
+function absUrl(href, base) {
+  if (!href) return '';
+  try { return new URL(String(href).trim(), base).href; } catch (e) { return String(href).trim(); }
+}
+/* Keyless GET proxy. A direct fetch of a no-CORS host still prints a console
+   error when the browser blocks it, so proxied feeds go through here only.
+   corsfix, allorigins, codetabs, and corsproxy.io were dead or key-gated. */
+function corsProxyUrls(target) {
+  const enc = encodeURIComponent(target);
+  return [
+    `https://proxy.cors.dev/?url=${enc}`,
+    `https://proxy.cors.dev/${enc}`,
   ];
+}
+async function firstOk(attempts) {
   let lastErr = null;
   for (const a of attempts) {
     try { return await a(); } catch (e) { lastErr = e; }
   }
-  throw lastErr;
+  throw lastErr || new Error('unreachable');
+}
+async function fetchProxied(target, timeout = 14000) {
+  return firstOk(corsProxyUrls(target).map(u => () => fetchJSON(u, timeout)));
 }
 async function fetchText(url, timeout = 15000) {
   const ctrl = new AbortController();
@@ -1403,22 +1437,7 @@ async function fetchText(url, timeout = 15000) {
   } finally { clearTimeout(t); }
 }
 async function fetchProxiedText(target, timeout = 14000) {
-  const attempts = [
-    () => fetchText(target, 6000),
-    () => fetchText(`https://proxy.corsfix.com/?${target}`, timeout),
-    async () => {
-      const outer = await fetchJSON(`https://api.allorigins.win/get?url=${encodeURIComponent(target)}`, timeout);
-      return outer.contents;
-    },
-    () => fetchText(`https://api.allorigins.win/raw?url=${encodeURIComponent(target)}`, timeout),
-    () => fetchText(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(target)}`, timeout),
-    () => fetchText(`https://corsproxy.io/?url=${encodeURIComponent(target)}`, timeout),
-  ];
-  let lastErr = null;
-  for (const a of attempts) {
-    try { return await a(); } catch (e) { lastErr = e; }
-  }
-  throw lastErr;
+  return firstOk(corsProxyUrls(target).map(u => () => fetchText(u, timeout)));
 }
 function parseXml(str) {
   const doc = new DOMParser().parseFromString(str, 'text/xml');
@@ -1480,6 +1499,13 @@ function setFeed(id, state, note) {
   if (chip) {
     chip.className = 'chip ' + (state === 'ok' ? 'ok' : state === 'stale' ? 'stale' : state === 'off' ? 'off' : 'init');
     chip.textContent = note || state.toUpperCase();
+    if (state === 'off') {
+      const panel = chip.closest('.panel');
+      const noteEl = panel && panel.querySelector('.empty-note');
+      if (noteEl && /ACQUIRING|SCANNING|MONITORING|AWAITING|LOADING|ESTABLISHING/i.test(noteEl.textContent)) {
+        noteEl.textContent = (note || 'OFFLINE') + ' — SOURCE UNAVAILABLE';
+      }
+    }
   }
   const groups = {
     fdFin: ['chipMarkets', 'chipCrypto', 'chipFx', 'chipMetals', 'chipFng', 'chipFngTrend', 'chipCglobal', 'chipMovers', 'chipSectors', 'chipYcurve', 'chipTrend', 'chipTvl', 'chipExchvol', 'chipChains', 'chipDefig', 'chipMining', 'chipPools', 'chipOnchain', 'chipLn', 'chipAi', 'chipCcats', 'chipFunding', 'chipProtocols', 'chipFees', 'chipDexs', 'chipMeme', 'chipPvenues', 'chipStables', 'chipOptions', 'chipPred', 'chipPredictit', 'chipEffr', 'chipEdgar', 'chipBreadth', 'chipEnergy', 'chipMegacap', 'chipFedsp'],
@@ -1574,7 +1600,7 @@ function initGlobe() {
     .heatmapPointWeight(d => d.w)
     .heatmapBandwidth(2.4)
     .heatmapBaseAltitude(0.006)
-    .heatmapColorFn(s => `rgba(255,${Math.round(90 * (1 - s))},36,${(0.18 + 0.6 * s).toFixed(3)})`)
+    .heatmapColorFn(() => s => `rgba(255,${Math.round(90 * (1 - s))},36,${(0.18 + 0.6 * s).toFixed(3)})`)
     .heatmapsTransitionDuration(0);
 
   world.pointOfView({ lat: 38, lng: -97, altitude: 2.15 }); // CONUS center
@@ -1996,13 +2022,15 @@ function renderFng() {
 async function loadConflicts(retried) {
   try {
     const q = encodeURIComponent('war OR airstrike OR missile OR ceasefire OR troops OR artillery OR shelling OR drone OR pentagon OR "us military" OR centcom');
-    const j = await fetchProxied(`https://api.gdeltproject.org/api/v1/gkg_geojson?query=${q}&timespan=1440`, 35000);
+    const j = await gdeltJSON(`https://api.gdeltproject.org/api/v1/gkg_geojson?query=${q}&timespan=1440`, 28000);
     const byLoc = new Map();
     for (const f of (j.features || [])) {
       const p = f.properties || {};
       const coords = (f.geometry && f.geometry.coordinates) || [];
       const lat = coords[1], lng = coords[0];
       if (!isFinite(lat) || !isFinite(lng) || !p.name) continue;
+      if (/^ERROR:/i.test(p.name)) continue;
+      if (Math.abs(lat) < 0.05 && Math.abs(lng) < 0.05) continue;
       let loc = byLoc.get(p.name);
       if (!loc) {
         loc = { lat, lng, name: p.name, count: 0, toneSum: 0, url: null, worst: Infinity };
@@ -2057,18 +2085,7 @@ async function loadNews(cat, retried) {
   if (cat === 'space') return loadSpaceNews();
   const url = `https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(NEWS_QUERIES[cat])}&mode=artlist&maxrecords=30&format=json&timespan=24h&sort=hybridrel`;
   try {
-    let j;
-    try {
-      j = await fetchJSON(url, 25000);
-    } catch (e) {
-      if (!retried && /429/.test(e.message)) {
-        log(`GDELT RATE LIMIT (${cat}) — retrying in 12s`, 'warn');
-        await new Promise(r => setTimeout(r, 12000));
-        return loadNews(cat, true);
-      }
-      log(`GDELT DOC DIRECT FAILED (${cat}): ${e.message} — trying proxy route`, 'warn');
-      j = await fetchProxied(url, 20000);
-    }
+    const j = await gdeltJSON(url, 22000);
     const arts = (j.articles || []).map(a => ({
       title: a.title, url: a.url, domain: a.domain,
       ts: parseGdeltDate(a.seendate), country: a.sourcecountry || '',
@@ -2084,11 +2101,6 @@ async function loadNews(cat, retried) {
     setFeed('chipNews', 'ok', 'LIVE');
     log(`NEWS WIRE [${cat.toUpperCase()}]: ${S.news[cat].length} stories / 24h`, 'ok');
   } catch (e) {
-    if (!retried && /429/.test(e.message)) {
-      log(`GDELT RATE LIMIT (${cat}) — retrying in 12s`, 'warn');
-      await new Promise(r => setTimeout(r, 12000));
-      return loadNews(cat, true);
-    }
     const anyData = Object.values(S.news).some(l => l.length);
     setFeed('chipNews', anyData ? 'stale' : 'off', anyData ? 'PARTIAL' : 'FAULT');
     log(`GDELT DOC FAULT (${cat}): ` + e.message, 'err');
@@ -2358,18 +2370,27 @@ async function loadSpaceWx() {
   }
 }
 async function loadDonki() {
+  const from = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+  const weekAgo = Date.now() - 7 * 864e5;
   try {
-    const from = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
-    const [flr, gst] = await Promise.all([
-      fetchJSON(`https://api.nasa.gov/DONKI/FLR?startDate=${from}&api_key=DEMO_KEY`, 15000),
-      fetchJSON(`https://api.nasa.gov/DONKI/GST?startDate=${from}&api_key=DEMO_KEY`, 15000),
-    ]);
-    S.space.flares = (flr || []).map(f => ({ cls: f.classType, t: Date.parse(f.beginTime), loc: f.sourceLocation })).sort((a, b) => b.t - a.t);
-    S.space.gst = (gst || []).length;
-    renderSpace();
-    log(`DONKI SYNC: ${S.space.flares.length} solar flares · ${S.space.gst} geomagnetic storms / 7d`, 'ok');
+    const ev = await fetchJSON('https://services.swpc.noaa.gov/json/edited_events.json', 15000);
+    S.space.flares = (ev || []).filter(e => e.type === 'XRA' && Date.parse(e.begin_datetime) >= weekAgo).map(e => ({
+      cls: e.particulars1 || 'FLARE',
+      t: Date.parse(e.max_datetime || e.begin_datetime),
+      loc: e.location || '',
+    })).sort((a, b) => b.t - a.t);
   } catch (e) {
-    log('DONKI FAULT: ' + e.message, 'err');
+    log('SWPC FLARE FAULT: ' + e.message, 'warn');
+  }
+  try {
+    const gst = await fetchJSON(`https://api.nasa.gov/DONKI/GST?startDate=${from}&api_key=DEMO_KEY`, 15000);
+    S.space.gst = (gst || []).length;
+  } catch (e) {
+    log('DONKI GST FAULT: ' + e.message, 'warn');
+  }
+  renderSpace();
+  if (S.space.flares.length || S.space.gst != null) {
+    log(`SOLAR EVENTS SYNC: ${S.space.flares.length} X-ray flares · ${S.space.gst != null ? S.space.gst : '—'} geomagnetic storms / 7d`, 'ok');
   }
 }
 function renderSpace() {
@@ -2592,11 +2613,11 @@ async function loadWikiEvents() {
 /* ============================== Dept of War wire (RSS via proxy) ============================== */
 async function loadDod() {
   try {
-    const xml = await fetchProxiedText('https://www.defense.gov/DesktopModules/ArticleCS/RSS.ashx?ContentType=1%26Site=945%26max=10', 20000);
+    const xml = await fetchProxiedText('https://www.defense.gov/DesktopModules/ArticleCS/RSS.ashx?ContentType=1&Site=945&max=10', 20000);
     const doc = parseXml(xml);
     S.dod = [...doc.querySelectorAll('item')].slice(0, 6).map(it => ({
       title: it.querySelector('title') && it.querySelector('title').textContent.trim(),
-      url: it.querySelector('link') && it.querySelector('link').textContent.trim(),
+      url: absUrl(it.querySelector('link') && it.querySelector('link').textContent, 'https://www.defense.gov/'),
       ts: Date.parse(it.querySelector('pubDate') && it.querySelector('pubDate').textContent) || 0,
     })).filter(a => a.title && a.url);
     if (!S.dod.length) throw new Error('no items');
@@ -2673,18 +2694,34 @@ function renderNeo() {
     <div class="stat-row"><span class="k">Largest</span><span class="v">${esc(n.bigName)} · ${n.bigM.toFixed(0)} m</span></div>`;
 }
 
-/* ============================== humans in space (Open-Notify via proxy) ============================== */
+/* ============================== humans in space ============================== */
+function craftShort(s) {
+  const t = String(s || '');
+  if (/tiangong/i.test(t)) return 'Tiangong';
+  if (/international space station|\biss\b/i.test(t)) return 'ISS';
+  return t ? t.slice(0, 12) : 'IN SPACE';
+}
 async function loadAstros() {
   try {
-    const j = await fetchProxied('http://api.open-notify.org/astros.json', 15000);
-    const people = j.people || [];
+    let people = [];
+    let number = 0;
+    try {
+      const j = await fetchProxied('https://www.howmanypeopleareinspacerightnow.com/peopleinspace.json', 15000);
+      people = (j.people || []).map(p => ({ name: p.name, craft: craftShort(p.location || p.craft) }));
+      number = j.number || people.length;
+    } catch (e) {
+      const j = await fetchProxied('http://api.open-notify.org/astros.json', 15000);
+      people = (j.people || []).map(p => ({ name: p.name, craft: craftShort(p.craft) }));
+      number = j.number || people.length;
+    }
     if (!people.length) throw new Error('empty');
     const byCraft = new Map();
     for (const p of people) {
-      if (!byCraft.has(p.craft)) byCraft.set(p.craft, []);
-      byCraft.get(p.craft).push(p.name);
+      const craft = p.craft || 'IN SPACE';
+      if (!byCraft.has(craft)) byCraft.set(craft, []);
+      byCraft.get(craft).push(p.name);
     }
-    S.astros = { total: j.number, crafts: [...byCraft.entries()] };
+    S.astros = { total: number, crafts: [...byCraft.entries()] };
     $('astrosBody').innerHTML =
       `<div class="stat-row"><span class="k">Humans Off-Planet</span><span class="v">${S.astros.total}</span></div>` +
       S.astros.crafts.map(([craft, names]) => `
@@ -2696,7 +2733,7 @@ async function loadAstros() {
     log(`CREW MANIFEST SYNC: ${S.astros.total} humans currently in space`, 'ok');
   } catch (e) {
     setFeed('chipAstros', S.astros ? 'stale' : 'off', S.astros ? 'STALE' : 'OFFLINE');
-    log('OPEN-NOTIFY FAULT: ' + e.message, 'err');
+    log('CREW MANIFEST FAULT: ' + e.message, 'err');
   }
 }
 
@@ -2799,7 +2836,7 @@ async function loadYcurve() {
   for (const it of YCURVE_SYMS) {
     try {
       const r = await fetchYahooOne(it.s);
-      out[it.s] = r.price / 10; // CBOE rate indices quote yield x10
+      out[it.s] = r.price; // Yahoo chart quotes these CBOE yield indexes in percent
     } catch (e) { out[it.s] = null; }
   }
   const got = Object.values(out).filter(v => v != null).length;
@@ -3056,9 +3093,10 @@ async function loadRssInto(key, target, bodyId, chipId, label) {
     const doc = parseXml(xml);
     let items = [...doc.querySelectorAll('item')].map(it => {
       const dateEl = it.querySelector('pubDate') || it.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'date')[0] || it.getElementsByTagName('dc:date')[0];
+      const linkEl = it.querySelector('link');
       return {
         title: it.querySelector('title') && it.querySelector('title').textContent.trim(),
-        url: it.querySelector('link') && it.querySelector('link').textContent.trim(),
+        url: absUrl(linkEl && (linkEl.getAttribute('href') || linkEl.textContent), target),
         ts: Date.parse(dateEl && dateEl.textContent) || 0,
       };
     });
@@ -3068,7 +3106,7 @@ async function loadRssInto(key, target, bodyId, chipId, label) {
         const dateEl = en.querySelector('updated') || en.querySelector('published');
         return {
           title: en.querySelector('title') && en.querySelector('title').textContent.trim(),
-          url: (linkEl && (linkEl.getAttribute('href') || linkEl.textContent.trim())) || '',
+          url: absUrl(linkEl && (linkEl.getAttribute('href') || linkEl.textContent), target),
           ts: Date.parse(dateEl && dateEl.textContent) || 0,
         };
       });
@@ -3082,12 +3120,14 @@ async function loadRssInto(key, target, bodyId, chipId, label) {
       </div>`).join('');
     setFeed(chipId, 'ok', 'LIVE');
     log(`${label} SYNC: ${S[key].length} stories`, 'ok');
+    return true;
   } catch (e) {
     setFeed(chipId, S[key].length ? 'stale' : 'off', S[key].length ? 'STALE' : 'OFFLINE');
     log(`${label} FAULT: ` + e.message, 'err');
+    return false;
   }
 }
-const loadCentcom = () => loadRssInto('centcom', 'https://www.centcom.mil/DesktopModules/ArticleCS/RSS.ashx?ContentType=1%26Site=106%26max=10', 'centcomBody', 'chipCentcom', 'CENTCOM WIRE');
+const loadCentcom = () => loadRssInto('centcom', 'https://www.centcom.mil/DesktopModules/ArticleCS/RSS.ashx?ContentType=1&Site=106&max=10', 'centcomBody', 'chipCentcom', 'CENTCOM WIRE');
 const loadIaea = () => loadRssInto('iaea', 'https://www.iaea.org/feeds/topnews', 'iaeaBody', 'chipIaea', 'IAEA WIRE');
 
 /* ============================== botnet C2 tracker (Feodo / abuse.ch) ============================== */
@@ -3158,17 +3198,27 @@ async function loadTheater() {
 /* ============================== NASA image of the day ============================== */
 async function loadApod() {
   try {
-    const j = await fetchJSON('https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY', 15000);
-    S.apod = { title: j.title, url: j.url, type: j.media_type, date: j.date, text: j.explanation };
+    // api.nasa.gov/planetary/apod is returning 503; the daily page moved to science.nasa.gov.
+    const html = await fetchProxiedText('https://science.nasa.gov/apod/', 20000);
+    const h2 = html.search(/<h2[^>]*display-48/i);
+    const before = h2 > 0 ? html.slice(Math.max(0, h2 - 2500), h2) : html;
+    const imgs = [...before.matchAll(/https:\/\/assets\.science\.nasa\.gov\/dynamicimage\/assets\/science\/cds\/apod\/apod\/[^"'\\\s]+?\.(?:jpg|jpeg|png)/gi)];
+    const titleM = html.match(/<h2[^>]*class="[^"]*display-48[^"]*"[^>]*>([\s\S]*?)<\/h2>/i);
+    const explM = html.match(/media-detail-hero__description[^>]*>([\s\S]*?)<\/p>/i);
+    const title = titleM ? titleM[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() : '';
+    const text = explM ? explM[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+    const url = imgs.length ? imgs[imgs.length - 1][0].replace(/&amp;/g, '&') : '';
+    if (!title || !url) throw new Error('unparsed');
+    S.apod = { title, url, text };
     $('apodBody').innerHTML =
-      (j.media_type === 'image' ? `<img class="apod-img" src="${esc(j.url)}" alt="APOD" loading="lazy">` : '') +
-      `<div class="stat-row"><span class="k">${esc(j.date)}</span><span class="v">${esc((j.title || '').slice(0, 30))}</span></div>` +
-      `<div class="apod-cap">${esc((j.explanation || '').slice(0, 220))}…</div>`;
+      `<img class="apod-img" src="${esc(url)}" alt="APOD" loading="lazy">` +
+      `<div class="stat-row"><span class="k">NASA</span><span class="v">${esc(title.slice(0, 42))}</span></div>` +
+      `<div class="apod-cap">${esc(text.slice(0, 220))}${text.length > 220 ? '…' : ''}</div>`;
     setFeed('chipApod', 'ok', 'LIVE');
-    log(`APOD SYNC: "${j.title}"`, 'ok');
+    log(`APOD SYNC: "${title}"`, 'ok');
   } catch (e) {
     setFeed('chipApod', S.apod ? 'stale' : 'off', S.apod ? 'STALE' : 'OFFLINE');
-    if (!S.apod) $('apodBody').innerHTML = `<div class="empty-note">${/429/.test(e.message) ? 'NASA DEMO_KEY RATE LIMITED — AUTO-RETRY NEXT CYCLE' : 'APOD UPLINK DOWN — RETRYING'}</div>`;
+    if (!S.apod) $('apodBody').innerHTML = '<div class="empty-note">APOD UPLINK DOWN — RETRYING</div>';
     log('APOD FAULT: ' + e.message, 'err');
   }
 }
@@ -3308,40 +3358,52 @@ async function loadStorms() {
   }
 }
 
-/* ============================== congress tracker (GovTrack) ============================== */
-const BILL_TYPE_SHORT = {
-  house_bill: 'HR', senate_bill: 'S', house_resolution: 'HRES', senate_resolution: 'SRES',
-  house_concurrent_resolution: 'HCONRES', senate_concurrent_resolution: 'SCONRES',
-  house_joint_resolution: 'HJRES', senate_joint_resolution: 'SJRES',
-};
+/* ============================== congress tracker ============================== */
 async function loadBills() {
+  const parseItems = (xml, base) => {
+    const doc = parseXml(xml);
+    return [...doc.querySelectorAll('item')].map(it => {
+      const linkEl = it.querySelector('link');
+      const dateEl = it.querySelector('pubDate') || it.getElementsByTagName('dc:date')[0];
+      return {
+        title: it.querySelector('title') && it.querySelector('title').textContent.trim(),
+        url: absUrl(linkEl && (linkEl.getAttribute('href') || linkEl.textContent), base),
+        ts: Date.parse(dateEl && dateEl.textContent) || 0,
+      };
+    }).filter(a => a.title && a.url);
+  };
   try {
-    const j = await fetchJSON('https://www.govtrack.us/api/v2/bill?order_by=-current_status_date&limit=8', 15000);
-    S.bills = (j.objects || []).map(b => ({
-      num: (BILL_TYPE_SHORT[b.bill_type] || 'BILL') + ' ' + b.number,
-      title: b.title_without_number || b.title,
-      status: (b.current_status_label || b.current_status || '').toUpperCase(),
-      date: b.current_status_date, url: b.link,
-    }));
-    if (!S.bills.length) throw new Error('empty');
-    $('billsBody').innerHTML = S.bills.map(b => {
-      const st = b.status.startsWith('ENACTED') ? 'green' : b.status.startsWith('PASSED') ? 'amber' : 'cyan';
+    let items = [];
+    let source = 'GOVINFO';
+    try {
+      const xml = await fetchProxiedText('https://www.govinfo.gov/rss/bills.xml', 20000);
+      items = parseItems(xml, 'https://www.govinfo.gov/rss/bills.xml').slice(0, 8);
+    } catch (e) {
+      const xml = await fetchText('https://www.congress.gov/rss/most-viewed-bills.xml', 15000);
+      items = parseItems(xml, 'https://www.congress.gov/rss/most-viewed-bills.xml').slice(0, 8);
+      source = 'CONGRESS.GOV';
+    }
+    if (!items.length) throw new Error('empty');
+    S.bills = items;
+    $('billsBody').innerHTML = items.map(b => {
+      const m = b.title.match(/^([A-Z][A-Z.\s]*\d+)/);
+      const num = m ? m[1].replace(/\s+/g, ' ').trim() : 'BILL';
       return `<div class="lrow">
-        <span class="badge ${st}">${esc(b.num)}</span>
-        <div class="grow">${b.url ? `<a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.title)}</a>` : esc(b.title)}
-          <div class="sub">${esc(b.status)}${b.date ? ' · ' + esc(b.date) : ''}</div></div>
+        <span class="badge cyan">${esc(num.slice(0, 12))}</span>
+        <div class="grow"><a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.title)}</a>
+          <div class="sub">${b.ts ? timeAgo(b.ts) : source}</div></div>
       </div>`;
     }).join('');
     setFeed('chipBills', 'ok', 'LIVE');
-    log(`CONGRESS SYNC: ${S.bills.length} recent bill actions`, 'ok');
+    log(`CONGRESS SYNC: ${items.length} bills via ${source}`, 'ok');
   } catch (e) {
     setFeed('chipBills', S.bills.length ? 'stale' : 'off', S.bills.length ? 'STALE' : 'OFFLINE');
-    log('GOVTRACK FAULT: ' + e.message, 'err');
+    log('CONGRESS FAULT: ' + e.message, 'err');
   }
 }
 
 /* ============================== defense contracts (DoD RSS) ============================== */
-const loadContracts = () => loadRssInto('contracts', 'https://www.defense.gov/DesktopModules/ArticleCS/RSS.ashx?ContentType=9%26Site=945%26max=10', 'contractsBody', 'chipContracts', 'DOD CONTRACTS');
+const loadContracts = () => loadRssInto('contracts', 'https://www.defense.gov/DesktopModules/ArticleCS/RSS.ashx?ContentType=9&Site=945&max=10', 'contractsBody', 'chipContracts', 'DOD CONTRACTS');
 
 /* ============================== latest CVEs (NVD) ============================== */
 async function loadNvd() {
@@ -3488,22 +3550,38 @@ async function loadHacks() {
 /* ============================== floor votes (GovTrack) ============================== */
 async function loadVotes() {
   try {
-    const j = await fetchJSON('https://www.govtrack.us/api/v2/vote?order_by=-created&limit=8', 15000);
-    S.votes = (j.objects || []).map(v => ({
-      q: v.question, result: v.result, ts: Date.parse(v.created) || 0,
-      chamber: v.chamber_label || v.chamber || '', link: v.link,
-    }));
+    const year = new Date().getUTCFullYear();
+    const congress = Math.floor((year - 1789) / 2) + 1;
+    const session = year % 2 === 0 ? 2 : 1;
+    const xml = await fetchProxiedText(`https://www.senate.gov/legislative/LIS/roll_call_lists/vote_menu_${congress}_${session}.xml`, 20000);
+    const doc = parseXml(xml);
+    const text = (el, tag) => {
+      const n = el.querySelector(tag);
+      return n && n.textContent ? n.textContent.replace(/\s+/g, ' ').trim() : '';
+    };
+    S.votes = [...doc.querySelectorAll('vote')].map(v => {
+      const num = text(v, 'vote_number');
+      return {
+        q: text(v, 'question') || text(v, 'issue'),
+        result: text(v, 'result'),
+        issue: text(v, 'issue'),
+        date: text(v, 'vote_date'),
+        num,
+        link: num ? `https://www.senate.gov/legislative/LIS/roll_call_votes/vote${congress}${session}/vote_${congress}_${session}_${num}.htm` : '',
+      };
+    }).filter(v => v.q).sort((a, b) => (+b.num || 0) - (+a.num || 0)).slice(0, 8);
     if (!S.votes.length) throw new Error('empty');
     $('votesBody').innerHTML = S.votes.map(v => {
       const cls = /pass|agreed|adopt|confirm/i.test(v.result) ? 'green' : /fail|reject/i.test(v.result) ? 'red' : 'cyan';
+      const q = v.issue && v.q && !v.q.includes(v.issue) ? `${v.issue} — ${v.q}` : v.q;
       return `<div class="lrow">
-        <span class="badge ${cls}">${esc((v.result || '').slice(0, 10).toUpperCase())}</span>
-        <div class="grow">${v.link ? `<a href="${esc(v.link)}" target="_blank" rel="noopener">${esc(v.q)}</a>` : esc(v.q)}
-          <div class="sub">${esc(v.chamber)}${v.ts ? ' · ' + timeAgo(v.ts) : ''}</div></div>
+        <span class="badge ${cls}">${esc((v.result || 'VOTE').slice(0, 10).toUpperCase())}</span>
+        <div class="grow">${v.link ? `<a href="${esc(v.link)}" target="_blank" rel="noopener">${esc(q)}</a>` : esc(q)}
+          <div class="sub">SENATE${v.date ? ' · ' + esc(v.date) : ''}</div></div>
       </div>`;
     }).join('');
     setFeed('chipVotes', 'ok', 'LIVE');
-    log(`FLOOR VOTES SYNC: ${S.votes.length} roll calls`, 'ok');
+    log(`FLOOR VOTES SYNC: ${S.votes.length} Senate roll calls`, 'ok');
   } catch (e) {
     setFeed('chipVotes', S.votes.length ? 'stale' : 'off', S.votes.length ? 'STALE' : 'OFFLINE');
     log('FLOOR VOTES FAULT: ' + e.message, 'err');
@@ -3604,6 +3682,7 @@ async function loadMetals() {
   setFeed('chipMetals', rows.length === METAL_SYMS.length ? 'ok' : rows.length ? 'stale' : 'off',
     rows.length === METAL_SYMS.length ? 'LIVE' : rows.length ? 'PARTIAL' : 'OFFLINE');
   if (rows.length) log(`METALS SYNC: gold $${rows[0].p.toFixed(0)} · silver $${(rows.find(m => m.s === 'XAG') || { p: 0 }).p.toFixed(2)}`, 'ok');
+  else log('METALS FAULT: gold-api returned no prices', 'err');
 }
 
 /* ============================== mining pools (mempool.space) ============================== */
@@ -3766,7 +3845,29 @@ const loadFed = () => loadRssInto('fed', 'https://www.federalreserve.gov/feeds/p
 const loadIwi = () => loadRssInto('iwi', 'https://irregularwarfare.org/feed/', 'iwiBody', 'chipIwi', 'IWI');
 const loadWot = () => loadRssInto('wot', 'https://warontherocks.com/feed/', 'wotBody', 'chipWot', 'WOTR');
 const loadBd = () => loadRssInto('bd', 'https://breakingdefense.com/feed/', 'bdBody', 'chipBd', 'BREAKING DEFENSE');
-const loadBleep = () => loadRssInto('bleep', 'https://www.bleepingcomputer.com/feed/', 'bleepBody', 'chipBleep', 'BLEEPINGCOMPUTER');
+async function loadRss2Json(key, feedUrl, bodyId, chipId, label) {
+  try {
+    const j = await fetchJSON('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(feedUrl), 20000);
+    if (!j || j.status !== 'ok' || !Array.isArray(j.items)) throw new Error((j && j.message) || 'rss2json');
+    S[key] = j.items.map(it => ({
+      title: it.title, url: it.link, ts: Date.parse(it.pubDate) || 0,
+    })).filter(a => a.title && a.url).sort((a, b) => b.ts - a.ts).slice(0, 6);
+    if (!S[key].length) throw new Error('no items');
+    $(bodyId).innerHTML = S[key].map(a => `
+      <div class="lrow">
+        <div class="grow"><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a>
+          <div class="sub">${a.ts ? timeAgo(a.ts) : ''}</div></div>
+      </div>`).join('');
+    setFeed(chipId, 'ok', 'LIVE');
+    log(`${label} SYNC: ${S[key].length} stories`, 'ok');
+    return true;
+  } catch (e) {
+    setFeed(chipId, S[key].length ? 'stale' : 'off', S[key].length ? 'STALE' : 'OFFLINE');
+    log(`${label} FAULT: ` + e.message, 'err');
+    return false;
+  }
+}
+const loadBleep = () => loadRss2Json('bleep', 'https://www.bleepingcomputer.com/feed/', 'bleepBody', 'chipBleep', 'BLEEPINGCOMPUTER');
 const loadThn = () => loadRssInto('thn', 'https://feeds.feedburner.com/TheHackersNews', 'thnBody', 'chipThn', 'THN');
 const loadSpnews = () => loadRssInto('spnews', 'https://spacenews.com/feed/', 'spnewsBody', 'chipSpnews', 'SPACENEWS');
 
@@ -4357,7 +4458,7 @@ async function loadFaad() {
 
 /* ============================== final wire batch ============================== */
 const loadSpacecom = () => loadRssInto('spacecom', 'https://www.space.com/feeds/all', 'spacecomBody', 'chipSpacecom', 'SPACE.COM');
-const loadEsa = () => loadRssInto('esa', 'https://www.esa.int/rssfeed/Our_Activities', 'esaBody', 'chipEsa', 'ESA');
+const loadEsa = () => loadRssInto('esa', 'https://www.esa.int/rssfeed/TopNews', 'esaBody', 'chipEsa', 'ESA');
 const loadUkmod = () => loadRssInto('ukmod', 'https://www.gov.uk/government/organisations/ministry-of-defence.atom', 'ukmodBody', 'chipUkmod', 'UK MOD');
 const loadUsni = () => loadRssInto('usni', 'https://news.usni.org/feed', 'usniBody', 'chipUsni', 'USNI');
 const loadNaval = () => loadRssInto('naval', 'https://www.navalnews.com/feed/', 'navalBody', 'chipNaval', 'NAVAL NEWS');
@@ -4468,17 +4569,7 @@ const gdeltTs = s => {
 async function loadGdeltWire(key, q, badge, badgeCls, bodyId, chipId, label, retried) {
   const url = `https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(q)}&mode=artlist&maxrecords=12&format=json&timespan=24h&sort=hybridrel`;
   try {
-    let j;
-    try {
-      j = await fetchJSON(url, 25000);
-    } catch (e) {
-      if (!retried && /429/.test(e.message)) {
-        log(`${label} RATE LIMIT — retrying in 12s`, 'warn');
-        await new Promise(r => setTimeout(r, 12000));
-        return loadGdeltWire(key, q, badge, badgeCls, bodyId, chipId, label, true);
-      }
-      j = await fetchProxied(url, 20000);
-    }
+    const j = await gdeltJSON(url, 22000);
     S[key] = (j.articles || []).map(a => ({
       title: a.title, url: a.url, dom: a.domain, ts: gdeltTs(a.seendate),
     })).filter(a => a.title && a.url).slice(0, 8);
@@ -4513,7 +4604,10 @@ const loadPhysab = () => loadRssInto('physab', 'https://phys.org/rss-feed/space-
 const loadTechno = () => loadRssInto('techno', 'https://export.arxiv.org/api/query?search_query=all:%22technosignature%22&sortBy=submittedDate&sortOrder=descending&max_results=8', 'technoBody', 'chipTechno', 'ARXIV TECHNOSIG');
 
 /* ============================== UAP desks ============================== */
-const loadDebrief = () => loadRssInto('debrief', 'https://thedebrief.org/feed/', 'debriefBody', 'chipDebrief', 'THE DEBRIEF');
+const loadDebrief = async () => {
+  const ok = await loadRssInto('debrief', 'https://thedebrief.org/feed/THEDEBRIEF/full.xml', 'debriefBody', 'chipDebrief', 'THE DEBRIEF');
+  if (!ok) await loadRss2Json('debrief', 'https://thedebrief.org/feed/THEDEBRIEF/full.xml', 'debriefBody', 'chipDebrief', 'THE DEBRIEF');
+};
 const loadVault = () => loadRssInto('vault', 'https://www.theblackvault.com/casefiles/feed/', 'vaultBody', 'chipVault', 'BLACK VAULT');
 const loadOminds = () => loadRssInto('ominds', 'https://www.openminds.tv/feed/', 'omindsBody', 'chipOminds', 'OPEN MINDS');
 const loadUfoc = () => loadRssInto('ufoc', 'https://www.theufochronicles.com/feeds/posts/default', 'ufocBody', 'chipUfoc', 'UFO CHRONICLES');
