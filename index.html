@@ -5,11 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="author" content="asa">
 <title>SENTINEL-7 // Global Geo-Financial Situation Board</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https: wss: blob:; worker-src 'self' blob: https://cdn.jsdelivr.net https://unpkg.com; upgrade-insecure-requests">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2302040a'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2300e5ff'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
-<script src="https://unpkg.com/globe.gl@2/dist/globe.gl.min.js"></script>
+<script src="https://unpkg.com/globe.gl@2.46.2/dist/globe.gl.min.js" integrity="sha384-1uolMBZ25k3zJcNwCLEv49+L+m2dZudqAzsoSAJfQTzDCSBxJzrMuZ2dkp/5JKiT" crossorigin="anonymous"></script>
 <style>
+  @font-face {
+    font-family: 'Share Tech Mono';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('fonts/share-tech-mono-latin.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  }
   :root {
     --bg-base: #02040a;
     --panel-bg: rgba(5, 10, 20, 0.88);
@@ -315,7 +322,7 @@
   </div>
   <div class="feed-dots">
     <div class="fdot" id="fdFin" title="CoinGecko · Yahoo Finance · Frankfurter ECB · alternative.me"><span class="dot"></span>FIN</div>
-    <div class="fdot" id="fdGeo" title="GDELT GKG geolocated conflict mentions"><span class="dot"></span>GEO</div>
+    <div class="fdot" id="fdGeo" title="GDELT Events 2.0 city-level material conflict"><span class="dot"></span>GEO</div>
     <div class="fdot" id="fdNews" title="GDELT DOC 2.0 news wire"><span class="dot"></span>NEWS</div>
     <div class="fdot" id="fdSec" title="USGS seismic · NASA EONET natural events"><span class="dot"></span>SEC</div>
     <div class="fdot" id="fdOrb" title="NOAA space weather · NASA DONKI · Launch Library · ISS"><span class="dot"></span>ORB</div>
@@ -1129,8 +1136,8 @@
     </div>
 
     <div class="panel">
-      <div class="p-head"><span>Conflict Tracker · 24H</span><span class="chip init" id="chipConflict">INIT</span></div>
-      <div class="panel-body scroll-list" id="conflictBody"><div class="empty-note">SCANNING GDELT GKG…</div></div>
+      <div class="p-head"><span>Conflict Tracker · 2H</span><span class="chip init" id="chipConflict">INIT</span></div>
+      <div class="panel-body scroll-list" id="conflictBody"><div class="empty-note">ACQUIRING GDELT EVENTS…</div></div>
     </div>
 
 
@@ -1340,6 +1347,59 @@ function parseGdeltDate(s) {
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+function safeUrl(u) {
+  const raw = String(u == null ? '' : u).trim();
+  if (!raw || raw.length > 2000) return '';
+  try {
+    const url = new URL(raw, 'https://sentinel7.live');
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    if (url.username || url.password) return '';
+    return url.href;
+  } catch (e) {
+    return '';
+  }
+}
+function harden(root) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll('script,iframe,object,embed,link,meta,base,form').forEach(n => n.remove());
+  root.querySelectorAll('*').forEach(node => {
+    for (const attr of [...node.attributes]) {
+      if (/^on/i.test(attr.name) || attr.name.toLowerCase() === 'srcdoc') node.removeAttribute(attr.name);
+    }
+    if (node.tagName === 'A') {
+      const raw = node.getAttribute('href') || '';
+      const href = safeUrl(raw);
+      if (!href) {
+        const span = document.createElement('span');
+        if (node.className) span.className = node.className;
+        while (node.firstChild) span.appendChild(node.firstChild);
+        node.replaceWith(span);
+      } else {
+        if (href !== raw) node.setAttribute('href', href);
+        node.setAttribute('target', '_blank');
+        node.setAttribute('rel', 'noopener noreferrer');
+      }
+    } else if (node.tagName === 'IMG' || node.tagName === 'VIDEO' || node.tagName === 'AUDIO' || node.tagName === 'SOURCE') {
+      const raw = node.getAttribute('src') || '';
+      if (!raw) return;
+      const src = safeUrl(raw);
+      if (!src) node.removeAttribute('src');
+      else if (src !== raw) node.setAttribute('src', src);
+    }
+  });
+}
+(function guardHTML() {
+  const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+  Object.defineProperty(Element.prototype, 'innerHTML', {
+    configurable: true,
+    enumerable: desc.enumerable,
+    get() { return desc.get.call(this); },
+    set(value) {
+      desc.set.call(this, value);
+      try { harden(this); } catch (e) { /* keep the assigned markup if a node was already moved */ }
+    },
+  });
+})();
 function fmtCompact(v) {
   if (v == null || isNaN(v)) return '—';
   const a = Math.abs(v);
@@ -1385,14 +1445,14 @@ function cgFetch(url, timeout) {
 const _gd = { last: 0, queue: Promise.resolve() };
 function gdeltJSON(url, timeout = 22000) {
   const run = async () => {
-    const wait = Math.max(0, 8000 - (Date.now() - _gd.last));
+    const wait = Math.max(0, 12000 - (Date.now() - _gd.last));
     if (wait) await new Promise(r => setTimeout(r, wait));
     _gd.last = Date.now();
     try {
       return await fetchProxied(url, timeout);
     } catch (e) {
       if (/429/.test(String(e && e.message))) {
-        await new Promise(r => setTimeout(r, 6500));
+        await new Promise(r => setTimeout(r, 30000));
         _gd.last = Date.now();
         return fetchProxied(url, timeout);
       }
@@ -1409,7 +1469,8 @@ function absUrl(href, base) {
 }
 /* Keyless GET proxy. A direct fetch of a no-CORS host still prints a console
    error when the browser blocks it, so proxied feeds go through here only.
-   corsfix, allorigins, codetabs, and corsproxy.io were dead or key-gated. */
+   corsfix, allorigins, codetabs, and corsproxy.io were dead or key-gated.
+   The proxy can rewrite bodies. Feed text is escaped and links are limited to http(s). */
 function corsProxyUrls(target) {
   const enc = encodeURIComponent(target);
   return [
@@ -1420,7 +1481,12 @@ function corsProxyUrls(target) {
 async function firstOk(attempts) {
   let lastErr = null;
   for (const a of attempts) {
-    try { return await a(); } catch (e) { lastErr = e; }
+    try { return await a(); }
+    catch (e) {
+      lastErr = e;
+      // 429 is the upstream telling us to wait. The second proxy URL would hit it again immediately.
+      if (/429/.test(String(e && e.message))) throw e;
+    }
   }
   throw lastErr || new Error('unreachable');
 }
@@ -1485,9 +1551,10 @@ const feedState = {};
 function log(msg, level = 'info') {
   const el = $('sysLog');
   const t = new Date().toISOString().slice(11, 19);
+  const lvl = level === 'ok' || level === 'warn' || level === 'err' ? level : 'info';
   const div = document.createElement('div');
   div.className = 'log-line';
-  div.innerHTML = `<span class="lt">[${t}Z]</span> <span class="log-${level}">&gt; ${msg}</span>`;
+  div.innerHTML = `<span class="lt">[${t}Z]</span> <span class="log-${lvl}">&gt; ${esc(msg)}</span>`;
   el.prepend(div);
   while (el.children.length > 60) el.removeChild(el.lastChild);
 }
@@ -1558,9 +1625,9 @@ let world = null;
 function initGlobe() {
   const el = $('globeViz');
   world = Globe()(el)
-    .globeImageUrl('https://unpkg.com/three-globe/example/img/earth-night.jpg')
-    .bumpImageUrl('https://unpkg.com/three-globe/example/img/earth-topology.png')
-    .backgroundImageUrl('https://unpkg.com/three-globe/example/img/night-sky.png')
+    .globeImageUrl('https://unpkg.com/three-globe@2.45.7/example/img/earth-night.jpg')
+    .bumpImageUrl('https://unpkg.com/three-globe@2.45.7/example/img/earth-topology.png')
+    .backgroundImageUrl('https://unpkg.com/three-globe@2.45.7/example/img/night-sky.png')
     .showAtmosphere(true)
     .atmosphereColor('#1a6a9a')
     .atmosphereAltitude(0.18)
@@ -1569,8 +1636,14 @@ function initGlobe() {
     .pointColor(d => d.color)
     .pointAltitude(d => d.alt)
     .pointRadius(d => d.r)
-    .pointLabel(d => `<div class="tt"><span class="tt-type" style="color:${d.color}">[${d.kind}]</span> <b>${esc(d.name)}</b><br>${esc(d.detail)}</div>`)
-    .onPointClick(d => { if (d.url) window.open(d.url, '_blank', 'noopener'); })
+    .pointLabel(d => {
+      const color = /^#[0-9a-fA-F]{3,8}$/.test(d.color) ? d.color : '#cfe2ff';
+      return `<div class="tt"><span class="tt-type" style="color:${color}">[${esc(d.kind)}]</span> <b>${esc(d.name)}</b><br>${esc(d.detail)}</div>`;
+    })
+    .onPointClick(d => {
+      const href = safeUrl(d && d.url);
+      if (href) window.open(href, '_blank', 'noopener,noreferrer');
+    })
     .ringLat(d => d.lat)
     .ringLng(d => d.lng)
     .ringColor(() => t => `rgba(255,106,0,${Math.max(0, 1 - t)})`)
@@ -1663,7 +1736,7 @@ function refreshGlobeLayers() {
         lat: c.lat, lng: c.lng, kind: 'CONFLICT', color: '#ff2a55',
         alt: Math.min(0.28, 0.02 + c.count * 0.012),
         r: Math.min(0.7, 0.22 + c.count * 0.02),
-        name: c.name, detail: `${c.count} reports / 24h · avg tone ${c.tone.toFixed(1)} — click for coverage`, url: c.url,
+        name: c.name, detail: `${c.count} events · avg tone ${c.tone.toFixed(1)} — click for coverage`, url: c.url,
       });
     }
   }
@@ -1725,6 +1798,7 @@ function refreshGlobeLayers() {
     ? [S.conflicts.map(c => ({ lat: c.lat, lng: c.lng, w: Math.min(1, 0.2 + c.count * 0.06) }))]
     : []);
 
+  if (pts.length) setFeed('chipGlobe', 'ok', 'TRACKING');
   $('cntConflict').textContent = S.conflicts.length;
   $('cntQuake').textContent = S.quakes.length;
   $('cntDisaster').textContent = S.eonet.length + S.storms.length + S.gdacs.filter(g => g.lat != null).length;
@@ -2018,46 +2092,148 @@ function renderFng() {
     <div class="sub" style="color:var(--text-muted)">YDAY ${S.fng.prev != null ? S.fng.prev : '—'} ${delta != null ? `(${delta >= 0 ? '+' : ''}${delta})` : ''}</div>`;
 }
 
-/* ============================== GDELT conflict geo (GKG 1.0 GeoJSON) ============================== */
-async function loadConflicts(retried) {
-  try {
-    const q = encodeURIComponent('war OR airstrike OR missile OR ceasefire OR troops OR artillery OR shelling OR drone OR pentagon OR "us military" OR centcom');
-    const j = await gdeltJSON(`https://api.gdeltproject.org/api/v1/gkg_geojson?query=${q}&timespan=1440`, 28000);
-    const byLoc = new Map();
-    for (const f of (j.features || [])) {
-      const p = f.properties || {};
-      const coords = (f.geometry && f.geometry.coordinates) || [];
-      const lat = coords[1], lng = coords[0];
-      if (!isFinite(lat) || !isFinite(lng) || !p.name) continue;
-      if (/^ERROR:/i.test(p.name)) continue;
-      if (Math.abs(lat) < 0.05 && Math.abs(lng) < 0.05) continue;
-      let loc = byLoc.get(p.name);
+/* ============================== GDELT conflict geo (Events 2.0 files) ==============================
+   The GKG GeoJSON API and GEO 2.0 API no longer return locations (empty collection / HTTP 404).
+   data.gdeltproject.org publishes a ~90KB events zip every 15 minutes with CORS *.
+   Eight slots is about two hours; a full day would be ~96 downloads. */
+const GDELT_SLOTS = 8;
+const gdeltSlots = new Map();
+let gdeltBusy = false;
+function gdeltPad(n) { return String(n).padStart(2, '0'); }
+function gdeltStampFromDate(d) {
+  return d.getUTCFullYear() + gdeltPad(d.getUTCMonth() + 1) + gdeltPad(d.getUTCDate())
+    + gdeltPad(d.getUTCHours()) + gdeltPad(d.getUTCMinutes()) + '00';
+}
+function gdeltShift(stamp, slots) {
+  const d = new Date(Date.UTC(+stamp.slice(0, 4), +stamp.slice(4, 6) - 1, +stamp.slice(6, 8), +stamp.slice(8, 10), +stamp.slice(10, 12)));
+  d.setUTCMinutes(d.getUTCMinutes() + slots * 15);
+  return gdeltStampFromDate(d);
+}
+async function unzipGdelt(buf) {
+  const dv = new DataView(buf);
+  if (buf.byteLength < 30 || dv.getUint32(0, true) !== 0x04034b50) throw new Error('bad zip');
+  if (dv.getUint16(6, true) & 0x8) throw new Error('zip descriptor');
+  const method = dv.getUint16(8, true);
+  const compSize = dv.getUint32(18, true);
+  const uncompSize = dv.getUint32(22, true);
+  const nameLen = dv.getUint16(26, true);
+  const extraLen = dv.getUint16(28, true);
+  if (compSize > 400000 || uncompSize > 2000000) throw new Error('zip too large');
+  const start = 30 + nameLen + extraLen;
+  if (start + compSize > buf.byteLength) throw new Error('zip truncated');
+  const comp = new Uint8Array(buf, start, compSize);
+  let raw;
+  if (method === 0) raw = comp;
+  else if (method === 8) {
+    const stream = new Blob([comp]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    raw = new Uint8Array(await new Response(stream).arrayBuffer());
+  } else throw new Error('zip method ' + method);
+  if (raw.byteLength > 2000000) throw new Error('unzip too large');
+  return new TextDecoder('utf-8', { fatal: false }).decode(raw);
+}
+function parseGdeltExport(text) {
+  const rows = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    const c = line.split('\t');
+    if (c.length < 61) continue;
+    const root = c[28];
+    if (root !== '18' && root !== '19' && root !== '20') continue;
+    const gtype = c[51];
+    if (gtype !== '2' && gtype !== '3' && gtype !== '4' && gtype !== '5') continue;
+    const lat = parseFloat(c[56]), lng = parseFloat(c[57]);
+    if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
+    if (Math.abs(lat) < 0.05 && Math.abs(lng) < 0.05) continue;
+    const name = (c[52] || '').trim();
+    if (!name || /^ERROR:/i.test(name)) continue;
+    rows.push({
+      lat, lng, name,
+      mentions: parseInt(c[31], 10) || 1,
+      tone: parseFloat(c[34]) || 0,
+      url: c[60] || '',
+    });
+  }
+  return rows;
+}
+async function fetchGdeltSlot(stamp) {
+  if (gdeltSlots.has(stamp)) return gdeltSlots.get(stamp);
+  const r = await fetch(`https://data.gdeltproject.org/gdeltv2/${stamp}.export.CSV.zip`, { signal: AbortSignal.timeout(20000) });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const buf = await r.arrayBuffer();
+  const rows = parseGdeltExport(await unzipGdelt(buf));
+  gdeltSlots.set(stamp, rows);
+  return rows;
+}
+function publishConflicts() {
+  const byLoc = new Map();
+  for (const rows of gdeltSlots.values()) {
+    for (const ev of rows) {
+      let loc = byLoc.get(ev.name);
       if (!loc) {
-        loc = { lat, lng, name: p.name, count: 0, toneSum: 0, url: null, worst: Infinity };
-        byLoc.set(p.name, loc);
+        loc = { lat: ev.lat, lng: ev.lng, name: ev.name, count: 0, toneW: 0, weight: 0, url: '', worst: Infinity };
+        byLoc.set(ev.name, loc);
       }
+      const w = ev.mentions || 1;
       loc.count++;
-      const tone = parseFloat(p.urltone) || 0;
-      loc.toneSum += tone;
-      if (tone < loc.worst) { loc.worst = tone; loc.url = p.url || loc.url; }
+      loc.weight += w;
+      loc.toneW += ev.tone * w;
+      if (ev.url && ev.tone < loc.worst) { loc.worst = ev.tone; loc.url = ev.url; }
     }
-    const locs = [...byLoc.values()].map(l => ({ ...l, tone: l.count ? l.toneSum / l.count : 0 }));
-    if (!locs.length) throw new Error('no geolocated events');
+  }
+  return [...byLoc.values()]
+    .map(l => ({ lat: l.lat, lng: l.lng, name: l.name, count: l.count, tone: l.weight ? l.toneW / l.weight : 0, url: l.url }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 200);
+}
+function showConflictsUnavailable(why) {
+  if (!S.conflicts.length) {
+    $('conflictBody').innerHTML = '<div class="empty-note">CONFLICT GEO UNAVAILABLE</div>';
+    setFeed('chipConflict', 'off', 'UNAVAILABLE');
+  } else {
+    setFeed('chipConflict', 'stale', 'STALE');
+  }
+  log('GDELT EVENTS FAULT: ' + why, S.conflicts.length ? 'warn' : 'err');
+}
+async function loadConflicts() {
+  if (gdeltBusy) return;
+  gdeltBusy = true;
+  try {
+    let head = null;
+    try {
+      const txt = await fetchText('https://data.gdeltproject.org/gdeltv2/lastupdate.txt', 12000);
+      const m = txt.match(/(\d{14})\.export\.CSV\.zip/);
+      if (m) head = m[1];
+    } catch (e) { /* walk back from the clock if the index is down */ }
+    if (!head) head = gdeltStampFromDate(new Date(Date.now() - 15 * 60000));
+    let stamp = head;
+    let got = 0;
+    let misses = 0;
+    while (got < GDELT_SLOTS && misses < 6) {
+      const rows = await fetchGdeltSlot(stamp);
+      if (rows) { got++; misses = 0; }
+      else misses++;
+      stamp = gdeltShift(stamp, -1);
+    }
+    const newest = [...gdeltSlots.keys()].sort().pop();
+    if (newest) {
+      const cutoff = gdeltShift(newest, -(GDELT_SLOTS - 1));
+      for (const s of [...gdeltSlots.keys()]) if (s < cutoff) gdeltSlots.delete(s);
+    }
+    const locs = publishConflicts();
+    if (!locs.length) {
+      showConflictsUnavailable('no city-level conflict points');
+      return;
+    }
     S.conflicts = locs;
     refreshGlobeLayers();
     renderConflictList();
     setFeed('chipConflict', 'ok', 'LIVE');
-    setFeed('chipGlobe', 'ok', 'TRACKING');
-    log(`GDELT GKG SYNC: ${locs.length} conflict locations / 24h`, 'ok');
+    log(`GDELT EVENTS SYNC: ${locs.length} conflict locations / ${gdeltSlots.size} files`, 'ok');
   } catch (e) {
-    if (!retried) {
-      log('GDELT GKG FAULT: ' + e.message + ' — retrying in 25s', 'warn');
-      await new Promise(r => setTimeout(r, 25000));
-      return loadConflicts(true);
-    }
-    setFeed('chipConflict', S.conflicts.length ? 'stale' : 'off', S.conflicts.length ? 'STALE' : 'OFFLINE');
-    log('GDELT GKG FAULT (retry exhausted): ' + e.message, 'err');
-    if (location.protocol === 'file:') log('TIP: launch via start.command (localhost) to enable the conflict layer', 'warn');
+    showConflictsUnavailable(e.message);
+  } finally {
+    gdeltBusy = false;
   }
 }
 function renderConflictList() {
@@ -2103,6 +2279,9 @@ async function loadNews(cat, retried) {
   } catch (e) {
     const anyData = Object.values(S.news).some(l => l.length);
     setFeed('chipNews', anyData ? 'stale' : 'off', anyData ? 'PARTIAL' : 'FAULT');
+    if (cat === S.activeTab && !(S.news[cat] || []).length) {
+      $('newsBody').innerHTML = '<div class="empty-note">NEWS WIRE RATE LIMITED — RETRYING</div>';
+    }
     log(`GDELT DOC FAULT (${cat}): ` + e.message, 'err');
   }
 }
@@ -2281,9 +2460,12 @@ function renderMilAir() {
 }
 
 /* ============================== ISS tracker ============================== */
+let issBusy = false;
 async function loadIss() {
+  if (issBusy) return;
+  issBusy = true;
   try {
-    const j = await fetchJSON('https://api.wheretheiss.at/v1/satellites/25544', 8000);
+    const j = await fetchJSON('https://api.wheretheiss.at/v1/satellites/25544', 12000);
     S.iss = { lat: j.latitude, lng: j.longitude, alt: j.altitude, vel: j.velocity };
     if (world) world.htmlElementsData(S.layers.iss ? [S.iss] : []);
     $('cntIss').textContent = `${S.iss.lat.toFixed(1)}° ${S.iss.lng.toFixed(1)}°`;
@@ -2293,6 +2475,8 @@ async function loadIss() {
     }
   } catch (e) {
     if (!loadIss.warned) { log('ISS TRACK FAULT: ' + e.message, 'warn'); loadIss.warned = true; }
+  } finally {
+    issBusy = false;
   }
 }
 
@@ -2383,7 +2567,7 @@ async function loadDonki() {
     log('SWPC FLARE FAULT: ' + e.message, 'warn');
   }
   try {
-    const gst = await fetchJSON(`https://api.nasa.gov/DONKI/GST?startDate=${from}&api_key=DEMO_KEY`, 15000);
+    const gst = await fetchJSON(`https://api.nasa.gov/DONKI/GST?startDate=${from}&api_key=DEMO_KEY`, 15000); /* NASA's public sample key, not a secret */
     S.space.gst = (gst || []).length;
   } catch (e) {
     log('DONKI GST FAULT: ' + e.message, 'warn');
@@ -3198,16 +3382,19 @@ async function loadTheater() {
 /* ============================== NASA image of the day ============================== */
 async function loadApod() {
   try {
-    // api.nasa.gov/planetary/apod is returning 503; the daily page moved to science.nasa.gov.
+    // api.nasa.gov/planetary/apod returns 503. The science.nasa.gov page often leads with video,
+    // so the still comes from og:image rather than the markup just above the title.
     const html = await fetchProxiedText('https://science.nasa.gov/apod/', 20000);
-    const h2 = html.search(/<h2[^>]*display-48/i);
-    const before = h2 > 0 ? html.slice(Math.max(0, h2 - 2500), h2) : html;
-    const imgs = [...before.matchAll(/https:\/\/assets\.science\.nasa\.gov\/dynamicimage\/assets\/science\/cds\/apod\/apod\/[^"'\\\s]+?\.(?:jpg|jpeg|png)/gi)];
     const titleM = html.match(/<h2[^>]*class="[^"]*display-48[^"]*"[^>]*>([\s\S]*?)<\/h2>/i);
+    const og = html.match(/property="og:image"\s+content="([^"]+)"/i) || html.match(/content="([^"]+)"\s+property="og:image"/i);
     const explM = html.match(/media-detail-hero__description[^>]*>([\s\S]*?)<\/p>/i);
     const title = titleM ? titleM[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() : '';
     const text = explM ? explM[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
-    const url = imgs.length ? imgs[imgs.length - 1][0].replace(/&amp;/g, '&') : '';
+    let url = og ? og[1].replace(/&amp;/g, '&').trim() : '';
+    if (!url) {
+      const imgs = [...html.matchAll(/https:\/\/assets\.science\.nasa\.gov\/dynamicimage\/assets\/science\/cds\/apod\/[^"'\\\s]+?\.(?:jpg|jpeg|png)/gi)];
+      url = imgs.length ? imgs[imgs.length - 1][0] : '';
+    }
     if (!title || !url) throw new Error('unparsed');
     S.apod = { title, url, text };
     $('apodBody').innerHTML =
@@ -3581,8 +3768,15 @@ async function loadVotes() {
       </div>`;
     }).join('');
     setFeed('chipVotes', 'ok', 'LIVE');
+    loadVotes.retried = false;
     log(`FLOOR VOTES SYNC: ${S.votes.length} Senate roll calls`, 'ok');
   } catch (e) {
+    if (!loadVotes.retried) {
+      loadVotes.retried = true;
+      log('FLOOR VOTES FAULT: ' + e.message + ' — retrying once', 'warn');
+      await new Promise(r => setTimeout(r, 8000));
+      return loadVotes();
+    }
     setFeed('chipVotes', S.votes.length ? 'stale' : 'off', S.votes.length ? 'STALE' : 'OFFLINE');
     log('FLOOR VOTES FAULT: ' + e.message, 'err');
   }
@@ -4229,7 +4423,11 @@ async function loadScycle() {
 /* ============================== world & state wires ============================== */
 const loadNpr = () => loadRssInto('npr', 'https://feeds.npr.org/1001/rss.xml', 'nprBody', 'chipNpr', 'NPR');
 const loadDw = () => loadRssInto('dw', 'https://rss.dw.com/rdf/rss-en-world', 'dwBody', 'chipDw', 'DW');
-const loadF24 = () => loadRssInto('f24', 'https://www.france24.com/en/rss', 'f24Body', 'chipF24', 'FRANCE 24');
+const loadF24 = async () => {
+  // The CORS proxy is handed an HTML error page for this feed. rss2json still returns the items.
+  const ok = await loadRss2Json('f24', 'https://www.france24.com/en/rss', 'f24Body', 'chipF24', 'FRANCE 24');
+  if (!ok) await loadRssInto('f24', 'https://www.france24.com/en/rss', 'f24Body', 'chipF24', 'FRANCE 24');
+};
 const loadSfn = () => loadRssInto('sfn', 'https://spaceflightnow.com/feed/', 'sfnBody', 'chipSfn', 'SPACEFLIGHT NOW');
 const loadTass = () => loadRssInto('tass', 'https://tass.com/rss/v2.xml', 'tassBody', 'chipTass', 'TASS');
 const loadMeduza = () => loadRssInto('meduza', 'https://meduza.io/rss/en/all', 'meduzaBody', 'chipMeduza', 'MEDUZA');
@@ -4713,13 +4911,13 @@ function init() {
   schedule(loadCrypto, 60 * 1000, 200);
   schedule(loadMarkets, 150 * 1000, 900);
   schedule(loadFx, 5 * MIN, 1500);
-  schedule(loadIss, 5000, 1200);
+  schedule(loadIss, 20 * 1000, 1200);
   schedule(loadCglobal, 5 * MIN, 2600);
   schedule(loadMovers, 5 * MIN, 4000);
   schedule(loadFng, 10 * MIN, 4600);
   schedule(loadQuakes, 5 * MIN, 5400);
   schedule(loadCrisis, 10 * MIN, 6600);
-  schedule(loadConflicts, 4 * MIN, 9000);
+  schedule(loadConflicts, 15 * MIN, 9000);
   schedule(loadMilAir, 45 * 1000, 12000);
   schedule(loadPolymarket, 5 * MIN, 14000);
   schedule(loadSpaceWx, 5 * MIN, 16000);
@@ -4894,7 +5092,7 @@ init();
 
 <script type="module">
 /* ============================== AI COMMS — on-device chat (WebLLM) ============================== */
-import * as webllm from 'https://esm.run/@mlc-ai/web-llm';
+import * as webllm from 'https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm';
 
 const chatEls = {
   chip: document.getElementById('chipChat'),
