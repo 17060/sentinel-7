@@ -4,11 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="author" content="asa">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://unpkg.com https://esm.run https://cdn.jsdelivr.net blob:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src https: data: blob:; connect-src https: data: blob:; worker-src blob: https://esm.run https://cdn.jsdelivr.net; upgrade-insecure-requests">
 <title>SENTINEL-7 // Global Geo-Financial Situation Board</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2302040a'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2300e5ff'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
-<script src="https://unpkg.com/globe.gl@2/dist/globe.gl.min.js"></script>
+<script src="https://unpkg.com/globe.gl@2.46.2/dist/globe.gl.min.js" integrity="sha384-1uolMBZ25k3zJcNwCLEv49+L+m2dZudqAzsoSAJfQTzDCSBxJzrMuZ2dkp/5JKiT" crossorigin="anonymous"></script>
 <style>
   :root {
     --bg-base: #02040a;
@@ -293,6 +294,7 @@
   @media (max-width: 900px) {
     .shell { grid-template-columns: 1fr; }
     .globe-wrap { height: 420px; }
+    .brand, .feed-dots { flex: 1 1 100%; }
     .clocks, .feed-dots { flex-wrap: wrap; }
     .topbar { align-items: flex-start; }
     .globe-toggles, .globe-overlay { max-width: 46%; }
@@ -315,7 +317,7 @@
   </div>
   <div class="feed-dots">
     <div class="fdot" id="fdFin" title="CoinGecko · Yahoo Finance · Frankfurter ECB · alternative.me"><span class="dot"></span>FIN</div>
-    <div class="fdot" id="fdGeo" title="GDELT GKG geolocated conflict mentions"><span class="dot"></span>GEO</div>
+    <div class="fdot" id="fdGeo" title="WarHeatMap mapped conflict events"><span class="dot"></span>GEO</div>
     <div class="fdot" id="fdNews" title="GDELT DOC 2.0 news wire"><span class="dot"></span>NEWS</div>
     <div class="fdot" id="fdSec" title="USGS seismic · NASA EONET natural events"><span class="dot"></span>SEC</div>
     <div class="fdot" id="fdOrb" title="NOAA space weather · NASA DONKI · Launch Library · ISS"><span class="dot"></span>ORB</div>
@@ -1130,7 +1132,7 @@
 
     <div class="panel">
       <div class="p-head"><span>Conflict Tracker · 24H</span><span class="chip init" id="chipConflict">INIT</span></div>
-      <div class="panel-body scroll-list" id="conflictBody"><div class="empty-note">SCANNING GDELT GKG…</div></div>
+      <div class="panel-body scroll-list" id="conflictBody"><div class="empty-note">SCANNING CONFLICT MAP…</div></div>
     </div>
 
 
@@ -1385,16 +1387,18 @@ function cgFetch(url, timeout) {
 const _gd = { last: 0, queue: Promise.resolve() };
 function gdeltJSON(url, timeout = 22000) {
   const run = async () => {
-    const wait = Math.max(0, 8000 - (Date.now() - _gd.last));
+    const wait = Math.max(0, 12000 - (Date.now() - _gd.last));
     if (wait) await new Promise(r => setTimeout(r, wait));
     _gd.last = Date.now();
+    // One proxy URL only. The second cors.dev form would hit GDELT again and trip its 5s limit.
+    const proxied = `https://proxy.cors.dev/?url=${encodeURIComponent(url)}`;
     try {
-      return await fetchProxied(url, timeout);
+      return await fetchJSON(proxied, timeout);
     } catch (e) {
       if (/429/.test(String(e && e.message))) {
-        await new Promise(r => setTimeout(r, 6500));
+        await new Promise(r => setTimeout(r, 12000));
         _gd.last = Date.now();
-        return fetchProxied(url, timeout);
+        return fetchJSON(proxied, timeout);
       }
       throw e;
     }
@@ -1485,11 +1489,19 @@ const feedState = {};
 function log(msg, level = 'info') {
   const el = $('sysLog');
   const t = new Date().toISOString().slice(11, 19);
+  const lvl = ['ok', 'warn', 'err', 'info'].includes(level) ? level : 'info';
   const div = document.createElement('div');
   div.className = 'log-line';
-  div.innerHTML = `<span class="lt">[${t}Z]</span> <span class="log-${level}">&gt; ${msg}</span>`;
+  div.innerHTML = `<span class="lt">[${t}Z]</span> <span class="log-${lvl}">&gt; ${esc(msg)}</span>`;
   el.prepend(div);
   while (el.children.length > 60) el.removeChild(el.lastChild);
+}
+function safeUrl(u) {
+  try {
+    const url = new URL(String(u), 'https://sentinel7.live');
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+    return url.href;
+  } catch (e) { return ''; }
 }
 window.addEventListener('error', e => log('JS FAULT: ' + esc(e.message), 'err'));
 
@@ -1570,7 +1582,7 @@ function initGlobe() {
     .pointAltitude(d => d.alt)
     .pointRadius(d => d.r)
     .pointLabel(d => `<div class="tt"><span class="tt-type" style="color:${d.color}">[${d.kind}]</span> <b>${esc(d.name)}</b><br>${esc(d.detail)}</div>`)
-    .onPointClick(d => { if (d.url) window.open(d.url, '_blank', 'noopener'); })
+    .onPointClick(d => { const href = safeUrl(d.url); if (href) window.open(href, '_blank', 'noopener'); })
     .ringLat(d => d.lat)
     .ringLng(d => d.lng)
     .ringColor(() => t => `rgba(255,106,0,${Math.max(0, 1 - t)})`)
@@ -1634,6 +1646,7 @@ function initGlobe() {
     }
   });
   updateTerminator();
+  setFeed('chipGlobe', 'ok', 'TRACKING');
 }
 
 /* ============================== solar terminator ============================== */
@@ -1663,7 +1676,7 @@ function refreshGlobeLayers() {
         lat: c.lat, lng: c.lng, kind: 'CONFLICT', color: '#ff2a55',
         alt: Math.min(0.28, 0.02 + c.count * 0.012),
         r: Math.min(0.7, 0.22 + c.count * 0.02),
-        name: c.name, detail: `${c.count} reports / 24h · avg tone ${c.tone.toFixed(1)} — click for coverage`, url: c.url,
+        name: c.name, detail: c.detail || `${c.count} reports / 24h · avg tone ${c.tone.toFixed(1)}`, url: safeUrl(c.url),
       });
     }
   }
@@ -2018,59 +2031,49 @@ function renderFng() {
     <div class="sub" style="color:var(--text-muted)">YDAY ${S.fng.prev != null ? S.fng.prev : '—'} ${delta != null ? `(${delta >= 0 ? '+' : ''}${delta})` : ''}</div>`;
 }
 
-/* ============================== GDELT conflict geo (GKG 1.0 GeoJSON) ============================== */
-async function loadConflicts(retried) {
+/* ============================== conflict map (WarHeatMap eventsLite) ============================== */
+const SEV_RANK = { c: 4, h: 3, m: 2, l: 1 };
+const SEV_LABEL = { c: 'CRIT', h: 'HIGH', m: 'MED', l: 'LOW' };
+async function loadConflicts() {
   try {
-    const q = encodeURIComponent('war OR airstrike OR missile OR ceasefire OR troops OR artillery OR shelling OR drone OR pentagon OR "us military" OR centcom');
-    const j = await gdeltJSON(`https://api.gdeltproject.org/api/v1/gkg_geojson?query=${q}&timespan=1440`, 28000);
-    const byLoc = new Map();
-    for (const f of (j.features || [])) {
-      const p = f.properties || {};
-      const coords = (f.geometry && f.geometry.coordinates) || [];
-      const lat = coords[1], lng = coords[0];
-      if (!isFinite(lat) || !isFinite(lng) || !p.name) continue;
-      if (/^ERROR:/i.test(p.name)) continue;
-      if (Math.abs(lat) < 0.05 && Math.abs(lng) < 0.05) continue;
-      let loc = byLoc.get(p.name);
-      if (!loc) {
-        loc = { lat, lng, name: p.name, count: 0, toneSum: 0, url: null, worst: Infinity };
-        byLoc.set(p.name, loc);
-      }
-      loc.count++;
-      const tone = parseFloat(p.urltone) || 0;
-      loc.toneSum += tone;
-      if (tone < loc.worst) { loc.worst = tone; loc.url = p.url || loc.url; }
-    }
-    const locs = [...byLoc.values()].map(l => ({ ...l, tone: l.count ? l.toneSum / l.count : 0 }));
-    if (!locs.length) throw new Error('no geolocated events');
-    S.conflicts = locs;
+    const since = Math.floor((Date.now() - 48 * 3600 * 1000) / 1000);
+    const j = await fetchJSON(`https://warheatmap.app/functions/eventsLite?since=${since}`, 20000);
+    const events = Array.isArray(j) ? j : (j && j.events) || [];
+    const cutoff = new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10);
+    const rows = events.filter(e => e && isFinite(e.la) && isFinite(e.lo) && e.ti && (!e.d || e.d >= cutoff));
+    rows.sort((a, b) => (SEV_RANK[b.s] || 0) - (SEV_RANK[a.s] || 0) || (b.u || 0) - (a.u || 0));
+    S.conflicts = rows.slice(0, 80).map(e => ({
+      lat: e.la, lng: e.lo,
+      name: String(e.ti).slice(0, 140),
+      count: SEV_RANK[e.s] || 1,
+      tone: e.s === 'c' || e.s === 'h' ? -4 : -1,
+      badge: SEV_LABEL[e.s] || 'EVT',
+      url: safeUrl(e.su) || (e.i ? safeUrl('https://warheatmap.app/e/' + encodeURIComponent(e.i)) : ''),
+      detail: `${String(e.c || 'event').replace(/_/g, ' ')} · ${e.n || e.cf || ''} · ${e.d || ''}`.replace(/\s+/g, ' ').trim(),
+    }));
     refreshGlobeLayers();
     renderConflictList();
-    setFeed('chipConflict', 'ok', 'LIVE');
+    setFeed('chipConflict', 'ok', S.conflicts.length ? 'LIVE' : 'QUIET');
     setFeed('chipGlobe', 'ok', 'TRACKING');
-    log(`GDELT GKG SYNC: ${locs.length} conflict locations / 24h`, 'ok');
+    log(`CONFLICT MAP SYNC: ${S.conflicts.length} mapped events / 48h · WarHeatMap CC BY 4.0`, 'ok');
   } catch (e) {
-    if (!retried) {
-      log('GDELT GKG FAULT: ' + e.message + ' — retrying in 25s', 'warn');
-      await new Promise(r => setTimeout(r, 25000));
-      return loadConflicts(true);
-    }
     setFeed('chipConflict', S.conflicts.length ? 'stale' : 'off', S.conflicts.length ? 'STALE' : 'OFFLINE');
-    log('GDELT GKG FAULT (retry exhausted): ' + e.message, 'err');
-    if (location.protocol === 'file:') log('TIP: launch via start.command (localhost) to enable the conflict layer', 'warn');
+    log('CONFLICT MAP FAULT: ' + e.message, 'err');
   }
 }
 function renderConflictList() {
-  const top = [...S.conflicts].sort((a, b) => b.count - a.count).slice(0, 12);
-  const max = top.length ? top[0].count : 1;
-  $('conflictBody').innerHTML = top.map(c => `
+  const top = S.conflicts.slice(0, 12);
+  const max = top.length ? Math.max(...top.map(c => c.count)) : 1;
+  $('conflictBody').innerHTML = (top.length ? top.map(c => `
     <div class="lrow">
       <div class="grow">
-        ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.name)}</a>` : esc(c.name)}
+        ${c.url ? `<a href="${esc(safeUrl(c.url))}" target="_blank" rel="noopener">${esc(c.name)}</a>` : esc(c.name)}
+        <div class="sub">${esc(c.detail || '')}</div>
         <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, c.count / max * 100)}%"></div></div>
       </div>
-      <span class="badge red" title="avg tone ${c.tone.toFixed(1)}">${c.count} RPT</span>
-    </div>`).join('') || '<div class="empty-note">NO GEOLOCATED EVENTS</div>';
+      <span class="badge ${c.badge === 'CRIT' || c.badge === 'HIGH' ? 'red' : 'amber'}">${esc(c.badge || 'EVT')}</span>
+    </div>`).join('') : '<div class="empty-note">NO MAPPED EVENTS IN THE LAST 48H</div>')
+    + '<div class="sub" style="text-align:right;margin-top:4px">SRC <a href="https://warheatmap.app" target="_blank" rel="noopener">WARHEATMAP</a> · CC BY 4.0</div>';
 }
 
 /* ============================== GDELT news wire ============================== */
@@ -2124,7 +2127,7 @@ async function loadSpaceNews() {
 function renderNews() {
   const list = S.news[S.activeTab];
   $('newsBody').innerHTML = list.length ? list.map(a => `
-    <a class="nrow" href="${esc(a.url)}" target="_blank" rel="noopener">
+    <a class="nrow" href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">
       <div class="meta"><span>${timeAgo(a.ts)}</span><span class="src">${esc(a.domain)}</span><span>${esc(a.country)}</span></div>
       <div class="title">${esc(a.title)}</div>
     </a>`).join('') : '<div class="empty-note">WIRE EMPTY FOR THIS CHANNEL</div>';
@@ -2179,7 +2182,7 @@ function renderQuakes() {
     const us = US_PLACE_RE.test(q.place);
     return `<div class="lrow">
       <span class="badge ${cls}">M${q.mag.toFixed(1)}</span>
-      <div class="grow"><a href="${esc(q.url)}" target="_blank" rel="noopener">${esc(q.place)}</a>
+      <div class="grow"><a href="${esc(safeUrl(q.url))}" target="_blank" rel="noopener">${esc(q.place)}</a>
         <div class="sub">${timeAgo(q.time)} · ${q.depth.toFixed(0)}km deep${q.tsunami ? ' · TSUNAMI FLAG' : ''}</div></div>
       ${us ? '<span class="badge red">US</span>' : ''}
     </div>`;
@@ -2239,13 +2242,13 @@ function renderCrisis() {
   const sq = S.sigquakes.slice(0, 5).map(q => `
     <div class="lrow">
       <span class="badge red">SIG M${q.mag.toFixed(1)}</span>
-      <div class="grow"><a href="${esc(q.url)}" target="_blank" rel="noopener">${esc(q.place)}</a>
+      <div class="grow"><a href="${esc(safeUrl(q.url))}" target="_blank" rel="noopener">${esc(q.place)}</a>
         <div class="sub">${timeAgo(q.time)} · sig ${q.sig}${q.tsunami ? ' · TSUNAMI FLAG' : ''}</div></div>
     </div>`).join('');
   const eo = S.eonet.slice(0, 8).map(e => `
     <div class="lrow">
       <span class="badge amber">${esc(e.cat.toUpperCase().slice(0, 12))}</span>
-      <div class="grow">${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)}
+      <div class="grow">${e.url ? `<a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)}
         <div class="sub">${timeAgo(e.time)}</div></div>
     </div>`).join('');
   $('crisisBody').innerHTML = (nws + sq + eo) || '<div class="empty-note">NO ACTIVE EVENTS</div>';
@@ -2571,7 +2574,7 @@ async function loadFedReg() {
     $('fedregBody').innerHTML = S.fedreg.map(r => `
       <div class="lrow">
         <span class="badge ${r.type === 'Rule' ? 'red' : r.type === 'Proposed Rule' ? 'amber' : 'cyan'}">${esc(r.type.toUpperCase().slice(0, 8))}</span>
-        <div class="grow"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>
+        <div class="grow"><a href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener">${esc(r.title)}</a>
           <div class="sub">${esc(r.agency)} · ${esc(r.date)}</div></div>
       </div>`).join('');
     setFeed('chipFedReg', 'ok', 'LIVE');
@@ -2623,7 +2626,7 @@ async function loadDod() {
     if (!S.dod.length) throw new Error('no items');
     $('dodBody').innerHTML = S.dod.map(a => `
       <div class="lrow">
-        <div class="grow"><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a>
+        <div class="grow"><a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title)}</a>
           <div class="sub">${a.ts ? timeAgo(a.ts) : ''}</div></div>
       </div>`).join('');
     setFeed('chipDod', 'ok', 'LIVE');
@@ -2968,7 +2971,7 @@ async function loadUn() {
     if (!S.un.length) throw new Error('no items');
     $('unBody').innerHTML = S.un.map(a => `
       <div class="lrow">
-        <div class="grow"><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a>
+        <div class="grow"><a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title)}</a>
           <div class="sub">${a.ts ? timeAgo(a.ts) : ''}</div></div>
       </div>`).join('');
     setFeed('chipUn', 'ok', 'LIVE');
@@ -2993,7 +2996,7 @@ async function loadCisaAdv() {
     $('cisaBody').innerHTML = S.cisaadv.map(a => `
       <div class="lrow">
         <span class="badge" style="color:#b98cff;border-color:#b98cff">ADV</span>
-        <div class="grow"><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a>
+        <div class="grow"><a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title)}</a>
           <div class="sub">${a.ts ? timeAgo(a.ts) : ''}</div></div>
       </div>`).join('');
     setFeed('chipCisa', 'ok', 'LIVE');
@@ -3044,7 +3047,7 @@ async function loadTsu() {
     $('tsuBody').innerHTML = entries.length ? entries.map(a => `
       <div class="lrow">
         <span class="badge cyan">PTWC</span>
-        <div class="grow">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a>` : esc(a.title)}
+        <div class="grow">${a.url ? `<a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title)}</a>` : esc(a.title)}
           <div class="sub">${a.ts ? timeAgo(a.ts) : ''}</div></div>
       </div>`).join('') : '<div class="empty-note">NO ACTIVE BULLETINS</div>';
     setFeed('chipTsu', 'ok', 'LIVE');
@@ -3115,7 +3118,7 @@ async function loadRssInto(key, target, bodyId, chipId, label) {
     if (!S[key].length) throw new Error('no items');
     $(bodyId).innerHTML = S[key].map(a => `
       <div class="lrow">
-        <div class="grow"><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a>
+        <div class="grow"><a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title)}</a>
           <div class="sub">${a.ts ? timeAgo(a.ts) : ''}</div></div>
       </div>`).join('');
     setFeed(chipId, 'ok', 'LIVE');
@@ -3211,7 +3214,7 @@ async function loadApod() {
     if (!title || !url) throw new Error('unparsed');
     S.apod = { title, url, text };
     $('apodBody').innerHTML =
-      `<img class="apod-img" src="${esc(url)}" alt="APOD" loading="lazy">` +
+      `<img class="apod-img" src="${esc(safeUrl(url))}" alt="APOD" loading="lazy">` +
       `<div class="stat-row"><span class="k">NASA</span><span class="v">${esc(title.slice(0, 42))}</span></div>` +
       `<div class="apod-cap">${esc(text.slice(0, 220))}${text.length > 220 ? '…' : ''}</div>`;
     setFeed('chipApod', 'ok', 'LIVE');
@@ -3390,7 +3393,7 @@ async function loadBills() {
       const num = m ? m[1].replace(/\s+/g, ' ').trim() : 'BILL';
       return `<div class="lrow">
         <span class="badge cyan">${esc(num.slice(0, 12))}</span>
-        <div class="grow"><a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.title)}</a>
+        <div class="grow"><a href="${esc(safeUrl(b.url))}" target="_blank" rel="noopener">${esc(b.title)}</a>
           <div class="sub">${b.ts ? timeAgo(b.ts) : source}</div></div>
       </div>`;
     }).join('');
@@ -3449,7 +3452,7 @@ async function loadExchVol() {
     $('exchvolBody').innerHTML = S.exchvol.map(e => `
       <div class="lrow">
         <span class="badge ${e.trust >= 9 ? 'green' : 'cyan'}">T${e.trust ?? '—'}</span>
-        <div class="grow">${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.name)}</a>` : esc(e.name)}</div>
+        <div class="grow">${e.url ? `<a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${esc(e.name)}</a>` : esc(e.name)}</div>
         <span class="sub">${fmtCompact(e.vol || 0)} BTC</span>
       </div>`).join('');
     setFeed('chipExchvol', 'ok', 'LIVE');
@@ -3576,7 +3579,7 @@ async function loadVotes() {
       const q = v.issue && v.q && !v.q.includes(v.issue) ? `${v.issue} — ${v.q}` : v.q;
       return `<div class="lrow">
         <span class="badge ${cls}">${esc((v.result || 'VOTE').slice(0, 10).toUpperCase())}</span>
-        <div class="grow">${v.link ? `<a href="${esc(v.link)}" target="_blank" rel="noopener">${esc(q)}</a>` : esc(q)}
+        <div class="grow">${v.link ? `<a href="${esc(safeUrl(v.link))}" target="_blank" rel="noopener">${esc(q)}</a>` : esc(q)}
           <div class="sub">SENATE${v.date ? ' · ' + esc(v.date) : ''}</div></div>
       </div>`;
     }).join('');
@@ -3855,7 +3858,7 @@ async function loadRss2Json(key, feedUrl, bodyId, chipId, label) {
     if (!S[key].length) throw new Error('no items');
     $(bodyId).innerHTML = S[key].map(a => `
       <div class="lrow">
-        <div class="grow"><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a>
+        <div class="grow"><a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title)}</a>
           <div class="sub">${a.ts ? timeAgo(a.ts) : ''}</div></div>
       </div>`).join('');
     setFeed(chipId, 'ok', 'LIVE');
@@ -3942,7 +3945,7 @@ async function loadSpc() {
       $('spcBody').innerHTML = S.spc.map(a => `
         <div class="lrow">
           <span class="badge ${/tornado/i.test(a.title) ? 'red' : 'amber'}">${/tornado/i.test(a.title) ? 'TOR' : 'SVR'}</span>
-          <div class="grow">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a>` : esc(a.title)}
+          <div class="grow">${a.url ? `<a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title)}</a>` : esc(a.title)}
             <div class="sub">${a.ts ? timeAgo(a.ts) : ''}</div></div>
         </div>`).join('');
     }
@@ -4003,7 +4006,7 @@ async function loadGdacs() {
     $('gdacsBody').innerHTML = S.gdacs.slice(0, 6).map(a => `
       <div class="lrow">
         <span class="badge ${a.level === 'Red' ? 'red' : a.level === 'Orange' ? 'amber' : 'green'}">${a.level.slice(0, 4).toUpperCase()}</span>
-        <div class="grow">${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title.replace(/^(Red|Orange|Green)\s+/i, ''))}</a>` : esc(a.title)}
+        <div class="grow">${a.url ? `<a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title.replace(/^(Red|Orange|Green)\s+/i, ''))}</a>` : esc(a.title)}
           <div class="sub">${a.ts ? timeAgo(a.ts) : ''}</div></div>
       </div>`).join('');
     setFeed('chipGdacs', 'ok', 'LIVE');
@@ -4165,7 +4168,7 @@ async function loadPredictit() {
     $('predictitBody').innerHTML = S.predictit.map(m => `
       <div class="lrow">
         <span class="badge ${m.p >= 0.65 ? 'green' : m.p <= 0.35 ? 'red' : 'cyan'}">${(m.p * 100).toFixed(0)}¢</span>
-        <div class="grow">${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.name)}</a>` : esc(m.name)}
+        <div class="grow">${m.url ? `<a href="${esc(safeUrl(m.url))}" target="_blank" rel="noopener">${esc(m.name)}</a>` : esc(m.name)}
           <div class="sub">LEADING: ${esc(String(m.lead).slice(0, 40))}</div></div>
       </div>`).join('');
     setFeed('chipPredictit', 'ok', 'LIVE');
@@ -4458,7 +4461,10 @@ async function loadFaad() {
 
 /* ============================== final wire batch ============================== */
 const loadSpacecom = () => loadRssInto('spacecom', 'https://www.space.com/feeds/all', 'spacecomBody', 'chipSpacecom', 'SPACE.COM');
-const loadEsa = () => loadRssInto('esa', 'https://www.esa.int/rssfeed/TopNews', 'esaBody', 'chipEsa', 'ESA');
+const loadEsa = async () => {
+  const ok = await loadRssInto('esa', 'https://www.esa.int/rssfeed/TopNews', 'esaBody', 'chipEsa', 'ESA');
+  if (!ok) await loadRss2Json('esa', 'https://www.esa.int/rssfeed/TopNews', 'esaBody', 'chipEsa', 'ESA');
+};
 const loadUkmod = () => loadRssInto('ukmod', 'https://www.gov.uk/government/organisations/ministry-of-defence.atom', 'ukmodBody', 'chipUkmod', 'UK MOD');
 const loadUsni = () => loadRssInto('usni', 'https://news.usni.org/feed', 'usniBody', 'chipUsni', 'USNI');
 const loadNaval = () => loadRssInto('naval', 'https://www.navalnews.com/feed/', 'navalBody', 'chipNaval', 'NAVAL NEWS');
@@ -4538,7 +4544,7 @@ async function loadHnai() {
     $('hnaiBody').innerHTML = S.hnai.map(h => `
       <div class="lrow">
         <span class="badge amber">${h.pts}▲</span>
-        <div class="grow"><a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title)}</a>
+        <div class="grow"><a href="${esc(safeUrl(h.url))}" target="_blank" rel="noopener">${esc(h.title)}</a>
           <div class="sub">${h.ts ? timeAgo(h.ts) : ''}</div></div>
       </div>`).join('');
     setFeed('chipHnai', 'ok', 'LIVE');
@@ -4577,7 +4583,7 @@ async function loadGdeltWire(key, q, badge, badgeCls, bodyId, chipId, label, ret
     $(bodyId).innerHTML = S[key].map(a => `
       <div class="lrow">
         <span class="badge ${badgeCls}">${badge}</span>
-        <div class="grow"><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a>
+        <div class="grow"><a href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">${esc(a.title)}</a>
           <div class="sub">${esc((a.dom || '').toUpperCase())}${a.ts ? ' · ' + timeAgo(a.ts) : ''}</div></div>
       </div>`).join('');
     setFeed(chipId, 'ok', 'LIVE');
@@ -4894,7 +4900,7 @@ init();
 
 <script type="module">
 /* ============================== AI COMMS — on-device chat (WebLLM) ============================== */
-import * as webllm from 'https://esm.run/@mlc-ai/web-llm';
+import * as webllm from 'https://esm.run/@mlc-ai/web-llm@0.2.89';
 
 const chatEls = {
   chip: document.getElementById('chipChat'),
