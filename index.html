@@ -5,11 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="author" content="asa">
 <title>SENTINEL-7 // Global Geo-Financial Situation Board</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https: wss: blob:; worker-src 'self' blob: https://cdn.jsdelivr.net https://unpkg.com; upgrade-insecure-requests">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2302040a'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2300e5ff'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
-<script src="https://unpkg.com/globe.gl@2/dist/globe.gl.min.js"></script>
+<script src="https://unpkg.com/globe.gl@2.46.2/dist/globe.gl.min.js" integrity="sha384-1uolMBZ25k3zJcNwCLEv49+L+m2dZudqAzsoSAJfQTzDCSBxJzrMuZ2dkp/5JKiT" crossorigin="anonymous"></script>
 <style>
+  @font-face {
+    font-family: 'Share Tech Mono';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('fonts/share-tech-mono-latin.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  }
   :root {
     --bg-base: #02040a;
     --panel-bg: rgba(5, 10, 20, 0.88);
@@ -1340,6 +1347,59 @@ function parseGdeltDate(s) {
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+function safeUrl(u) {
+  const raw = String(u == null ? '' : u).trim();
+  if (!raw || raw.length > 2000) return '';
+  try {
+    const url = new URL(raw, 'https://sentinel7.live');
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    if (url.username || url.password) return '';
+    return url.href;
+  } catch (e) {
+    return '';
+  }
+}
+function harden(root) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll('script,iframe,object,embed,link,meta,base,form').forEach(n => n.remove());
+  root.querySelectorAll('*').forEach(node => {
+    for (const attr of [...node.attributes]) {
+      if (/^on/i.test(attr.name) || attr.name.toLowerCase() === 'srcdoc') node.removeAttribute(attr.name);
+    }
+    if (node.tagName === 'A') {
+      const raw = node.getAttribute('href') || '';
+      const href = safeUrl(raw);
+      if (!href) {
+        const span = document.createElement('span');
+        if (node.className) span.className = node.className;
+        while (node.firstChild) span.appendChild(node.firstChild);
+        node.replaceWith(span);
+      } else {
+        if (href !== raw) node.setAttribute('href', href);
+        node.setAttribute('target', '_blank');
+        node.setAttribute('rel', 'noopener noreferrer');
+      }
+    } else if (node.tagName === 'IMG' || node.tagName === 'VIDEO' || node.tagName === 'AUDIO' || node.tagName === 'SOURCE') {
+      const raw = node.getAttribute('src') || '';
+      if (!raw) return;
+      const src = safeUrl(raw);
+      if (!src) node.removeAttribute('src');
+      else if (src !== raw) node.setAttribute('src', src);
+    }
+  });
+}
+(function guardHTML() {
+  const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+  Object.defineProperty(Element.prototype, 'innerHTML', {
+    configurable: true,
+    enumerable: desc.enumerable,
+    get() { return desc.get.call(this); },
+    set(value) {
+      desc.set.call(this, value);
+      try { harden(this); } catch (e) { /* keep the assigned markup if a node was already moved */ }
+    },
+  });
+})();
 function fmtCompact(v) {
   if (v == null || isNaN(v)) return '—';
   const a = Math.abs(v);
@@ -1385,14 +1445,14 @@ function cgFetch(url, timeout) {
 const _gd = { last: 0, queue: Promise.resolve() };
 function gdeltJSON(url, timeout = 22000) {
   const run = async () => {
-    const wait = Math.max(0, 8000 - (Date.now() - _gd.last));
+    const wait = Math.max(0, 12000 - (Date.now() - _gd.last));
     if (wait) await new Promise(r => setTimeout(r, wait));
     _gd.last = Date.now();
     try {
       return await fetchProxied(url, timeout);
     } catch (e) {
       if (/429/.test(String(e && e.message))) {
-        await new Promise(r => setTimeout(r, 6500));
+        await new Promise(r => setTimeout(r, 30000));
         _gd.last = Date.now();
         return fetchProxied(url, timeout);
       }
@@ -1409,7 +1469,8 @@ function absUrl(href, base) {
 }
 /* Keyless GET proxy. A direct fetch of a no-CORS host still prints a console
    error when the browser blocks it, so proxied feeds go through here only.
-   corsfix, allorigins, codetabs, and corsproxy.io were dead or key-gated. */
+   corsfix, allorigins, codetabs, and corsproxy.io were dead or key-gated.
+   The proxy can rewrite bodies. Feed text is escaped and links are limited to http(s). */
 function corsProxyUrls(target) {
   const enc = encodeURIComponent(target);
   return [
@@ -1420,7 +1481,12 @@ function corsProxyUrls(target) {
 async function firstOk(attempts) {
   let lastErr = null;
   for (const a of attempts) {
-    try { return await a(); } catch (e) { lastErr = e; }
+    try { return await a(); }
+    catch (e) {
+      lastErr = e;
+      // 429 is the upstream telling us to wait. The second proxy URL would hit it again immediately.
+      if (/429/.test(String(e && e.message))) throw e;
+    }
   }
   throw lastErr || new Error('unreachable');
 }
@@ -1485,9 +1551,10 @@ const feedState = {};
 function log(msg, level = 'info') {
   const el = $('sysLog');
   const t = new Date().toISOString().slice(11, 19);
+  const lvl = level === 'ok' || level === 'warn' || level === 'err' ? level : 'info';
   const div = document.createElement('div');
   div.className = 'log-line';
-  div.innerHTML = `<span class="lt">[${t}Z]</span> <span class="log-${level}">&gt; ${msg}</span>`;
+  div.innerHTML = `<span class="lt">[${t}Z]</span> <span class="log-${lvl}">&gt; ${esc(msg)}</span>`;
   el.prepend(div);
   while (el.children.length > 60) el.removeChild(el.lastChild);
 }
@@ -1558,9 +1625,9 @@ let world = null;
 function initGlobe() {
   const el = $('globeViz');
   world = Globe()(el)
-    .globeImageUrl('https://unpkg.com/three-globe/example/img/earth-night.jpg')
-    .bumpImageUrl('https://unpkg.com/three-globe/example/img/earth-topology.png')
-    .backgroundImageUrl('https://unpkg.com/three-globe/example/img/night-sky.png')
+    .globeImageUrl('https://unpkg.com/three-globe@2.45.7/example/img/earth-night.jpg')
+    .bumpImageUrl('https://unpkg.com/three-globe@2.45.7/example/img/earth-topology.png')
+    .backgroundImageUrl('https://unpkg.com/three-globe@2.45.7/example/img/night-sky.png')
     .showAtmosphere(true)
     .atmosphereColor('#1a6a9a')
     .atmosphereAltitude(0.18)
@@ -1569,8 +1636,14 @@ function initGlobe() {
     .pointColor(d => d.color)
     .pointAltitude(d => d.alt)
     .pointRadius(d => d.r)
-    .pointLabel(d => `<div class="tt"><span class="tt-type" style="color:${d.color}">[${d.kind}]</span> <b>${esc(d.name)}</b><br>${esc(d.detail)}</div>`)
-    .onPointClick(d => { if (d.url) window.open(d.url, '_blank', 'noopener'); })
+    .pointLabel(d => {
+      const color = /^#[0-9a-fA-F]{3,8}$/.test(d.color) ? d.color : '#cfe2ff';
+      return `<div class="tt"><span class="tt-type" style="color:${color}">[${esc(d.kind)}]</span> <b>${esc(d.name)}</b><br>${esc(d.detail)}</div>`;
+    })
+    .onPointClick(d => {
+      const href = safeUrl(d && d.url);
+      if (href) window.open(href, '_blank', 'noopener,noreferrer');
+    })
     .ringLat(d => d.lat)
     .ringLng(d => d.lng)
     .ringColor(() => t => `rgba(255,106,0,${Math.max(0, 1 - t)})`)
@@ -2486,7 +2559,7 @@ async function loadDonki() {
     log('SWPC FLARE FAULT: ' + e.message, 'warn');
   }
   try {
-    const gst = await fetchJSON(`https://api.nasa.gov/DONKI/GST?startDate=${from}&api_key=DEMO_KEY`, 15000);
+    const gst = await fetchJSON(`https://api.nasa.gov/DONKI/GST?startDate=${from}&api_key=DEMO_KEY`, 15000); /* NASA's public sample key, not a secret */
     S.space.gst = (gst || []).length;
   } catch (e) {
     log('DONKI GST FAULT: ' + e.message, 'warn');
@@ -4335,7 +4408,11 @@ async function loadScycle() {
 /* ============================== world & state wires ============================== */
 const loadNpr = () => loadRssInto('npr', 'https://feeds.npr.org/1001/rss.xml', 'nprBody', 'chipNpr', 'NPR');
 const loadDw = () => loadRssInto('dw', 'https://rss.dw.com/rdf/rss-en-world', 'dwBody', 'chipDw', 'DW');
-const loadF24 = () => loadRssInto('f24', 'https://www.france24.com/en/rss', 'f24Body', 'chipF24', 'FRANCE 24');
+const loadF24 = async () => {
+  // The CORS proxy is handed an HTML error page for this feed. rss2json still returns the items.
+  const ok = await loadRss2Json('f24', 'https://www.france24.com/en/rss', 'f24Body', 'chipF24', 'FRANCE 24');
+  if (!ok) await loadRssInto('f24', 'https://www.france24.com/en/rss', 'f24Body', 'chipF24', 'FRANCE 24');
+};
 const loadSfn = () => loadRssInto('sfn', 'https://spaceflightnow.com/feed/', 'sfnBody', 'chipSfn', 'SPACEFLIGHT NOW');
 const loadTass = () => loadRssInto('tass', 'https://tass.com/rss/v2.xml', 'tassBody', 'chipTass', 'TASS');
 const loadMeduza = () => loadRssInto('meduza', 'https://meduza.io/rss/en/all', 'meduzaBody', 'chipMeduza', 'MEDUZA');
@@ -5000,7 +5077,7 @@ init();
 
 <script type="module">
 /* ============================== AI COMMS — on-device chat (WebLLM) ============================== */
-import * as webllm from 'https://esm.run/@mlc-ai/web-llm';
+import * as webllm from 'https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm';
 
 const chatEls = {
   chip: document.getElementById('chipChat'),
